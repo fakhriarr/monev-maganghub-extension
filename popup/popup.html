@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Monev MagangHub Generator</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <img src="../icons/icon-48.png" alt="Logo Monev MagangHub" class="brand-icon" width="30" height="30" />
+      <div class="brand-text">
+        <h1>Monev MagangHub</h1>
+        <p class="subtitle">Generator Laporan Harian</p>
+      </div>
+    </div>
+    <span id="page-badge" class="badge badge-neutral">
+      <span class="badge-dot" aria-hidden="true"></span>
+      <span id="page-badge-text">Mengecek tab...</span>
+    </span>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Navigasi ekstensi">
+    <button type="button" class="tab active" role="tab" aria-selected="true" aria-controls="panel-generate" id="tab-generate" data-tab="generate">
+      Generate
+    </button>
+    <button type="button" class="tab" role="tab" aria-selected="false" aria-controls="panel-curriculum" id="tab-curriculum" data-tab="curriculum">
+      Kurikulum <span id="curriculum-count" class="count-pill">0</span>
+    </button>
+    <button type="button" class="tab" role="tab" aria-selected="false" aria-controls="panel-settings" id="tab-settings" data-tab="settings">
+      Pengaturan
+    </button>
+  </nav>
+
+  <main class="content">
+    <!-- TAB 1: GENERATE -->
+    <section id="panel-generate" class="panel active" role="tabpanel" aria-labelledby="tab-generate">
+      <div class="section-group">
+        <div class="row-2">
+          <div class="field">
+            <label for="report-date">Tanggal Laporan</label>
+            <input type="date" id="report-date" />
+          </div>
+          <div class="field">
+            <label for="mode-indicator">Mode Aktif</label>
+            <input type="text" id="mode-indicator" readonly />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="topic-select">Topik Kurikulum Hari Ini</label>
+          <select id="topic-select"></select>
+          <p id="topic-details-preview" class="helper-text"></p>
+        </div>
+
+        <div class="field field-last">
+          <label for="user-note">Catatan Singkat Hari Ini <span class="label-opt">(Opsional)</span></label>
+          <input type="text" id="user-note" placeholder="Contoh: ikut sprint review, memperbaiki bug login" />
+        </div>
+      </div>
+
+      <div class="button-row">
+        <button type="button" id="btn-generate" class="btn btn-primary">
+          <svg class="btn-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l1.9 5.8L20 10.7l-5 3.6 1.9 5.7L12 16.4 7.1 20 9 14.3 4 10.7l6.1-1.9L12 3z"/>
+          </svg>
+          <span id="btn-generate-label">Generate &amp; Isi Form</span>
+        </button>
+        <button type="button" id="btn-vary" class="btn btn-secondary">
+          <svg class="btn-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+            <path d="M16 16h5v5"/>
+          </svg>
+          <span>Variasi</span>
+        </button>
+      </div>
+
+      <div id="generate-status" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+      <div id="preview-section" class="preview-section" hidden>
+        <div class="preview-card">
+          <div class="preview-head">
+            <span>Uraian aktivitas</span>
+            <div class="preview-meta">
+              <span id="len-uraian" class="char-badge">0 kar</span>
+              <button type="button" class="btn-mini copy-btn" data-target="out-uraian">Salin</button>
+            </div>
+          </div>
+          <textarea id="out-uraian" rows="3" readonly></textarea>
+        </div>
+
+        <div class="preview-card">
+          <div class="preview-head">
+            <span>Pembelajaran yang diperoleh</span>
+            <div class="preview-meta">
+              <span id="len-pembelajaran" class="char-badge">0 kar</span>
+              <button type="button" class="btn-mini copy-btn" data-target="out-pembelajaran">Salin</button>
+            </div>
+          </div>
+          <textarea id="out-pembelajaran" rows="3" readonly></textarea>
+        </div>
+
+        <div class="preview-card">
+          <div class="preview-head">
+            <span>Kendala yang dialami</span>
+            <div class="preview-meta">
+              <span id="len-kendala" class="char-badge">0 kar</span>
+              <button type="button" class="btn-mini copy-btn" data-target="out-kendala">Salin</button>
+            </div>
+          </div>
+          <textarea id="out-kendala" rows="3" readonly></textarea>
+        </div>
+
+        <p class="manual-note">
+          Pengiriman laporan dilakukan secara manual oleh pengguna setelah memeriksa hasil di form.
+        </p>
+      </div>
+    </section>
+
+    <!-- TAB 2: KURIKULUM -->
+    <section id="panel-curriculum" class="panel" role="tabpanel" aria-labelledby="tab-curriculum" hidden>
+      <div class="scan-box">
+        <p class="scan-desc">
+          Buka halaman Kurikulum/Silabus di MagangHub, lalu pindai topik dan rentang tanggalnya secara otomatis.
+        </p>
+        <button type="button" id="btn-scan-page" class="btn btn-primary btn-full">
+          <svg class="btn-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/>
+            <path d="m21 21-4.3-4.3"/>
+          </svg>
+          <span>Scan Kurikulum dari Halaman Aktif</span>
+        </button>
+      </div>
+
+      <div id="curriculum-status" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+      <div class="section-group">
+        <div class="field field-last">
+          <label for="bulk-curriculum">Tambah Manual / Paste Daftar Kurikulum</label>
+          <textarea id="bulk-curriculum" rows="3" placeholder="1 baris = 1 topik. Contoh:&#10;Minggu 1: Pengenalan Sistem &amp; Setup Environment&#10;Minggu 2: Pembuatan Test Case &amp; Pengujian Fungsional"></textarea>
+          <div class="button-row compact">
+            <button type="button" id="btn-add-bulk" class="btn btn-secondary btn-compact">+ Tambah ke Daftar</button>
+            <button type="button" id="btn-export-json" class="btn btn-ghost">Export</button>
+            <button type="button" id="btn-import-json" class="btn btn-ghost">Import</button>
+            <input type="file" id="import-file" accept=".json,application/json" hidden />
+          </div>
+        </div>
+      </div>
+
+      <div class="list-header">
+        <span>Daftar Topik Tersimpan</span>
+        <button type="button" id="btn-clear-curriculum" class="btn-link-danger">Hapus Semua</button>
+      </div>
+
+      <ul id="curriculum-list" class="curriculum-list"></ul>
+    </section>
+
+    <!-- TAB 3: PENGATURAN -->
+    <section id="panel-settings" class="panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <div class="section-group">
+        <h2 class="section-title">Mesin Generator</h2>
+        <div class="field">
+          <label for="set-mode">Mode Generator</label>
+          <select id="set-mode">
+            <option value="hybrid">Hybrid (AI API + Fallback Offline)</option>
+            <option value="offline">Offline Lokal (Tanpa API Key)</option>
+            <option value="ai">AI API Saja</option>
+          </select>
+        </div>
+
+        <div id="ai-config-group">
+          <div class="field">
+            <label for="set-provider">Provider AI</label>
+            <select id="set-provider">
+              <option value="kenari">Kenari AI (kenari.id)</option>
+              <option value="gemini">Google Gemini API (Gratis via AI Studio)</option>
+              <option value="openai">OpenAI Compatible (OpenAI / Groq / OpenRouter)</option>
+            </select>
+          </div>
+
+          <div id="kenari-fields">
+            <div class="field">
+              <label for="set-kenari-key">Kenari API Key</label>
+              <div class="input-with-btn">
+                <input type="password" id="set-kenari-key" placeholder="kn-..." autocomplete="off" />
+                <button type="button" class="btn-mini toggle-vis" data-input="set-kenari-key">Lihat</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="set-kenari-url">Base URL Kenari</label>
+              <input type="url" id="set-kenari-url" placeholder="https://kenari.id/v1" />
+            </div>
+            <div class="field field-last">
+              <label for="set-kenari-model">Model Kenari</label>
+              <input type="text" id="set-kenari-model" placeholder="deepseek-v4-1-flash" />
+              <p class="helper-text">Sesuaikan dengan daftar model di dashboard kenari.id.</p>
+            </div>
+          </div>
+
+          <div id="gemini-fields" hidden>
+            <div class="field">
+              <label for="set-gemini-key">Gemini API Key</label>
+              <div class="input-with-btn">
+                <input type="password" id="set-gemini-key" placeholder="AIza..." autocomplete="off" />
+                <button type="button" class="btn-mini toggle-vis" data-input="set-gemini-key">Lihat</button>
+              </div>
+            </div>
+            <div class="field field-last">
+              <label for="set-gemini-model">Model Gemini</label>
+              <input type="text" id="set-gemini-model" placeholder="gemini-2.5-flash" />
+            </div>
+          </div>
+
+          <div id="openai-fields" hidden>
+            <div class="field">
+              <label for="set-openai-key">API Key</label>
+              <div class="input-with-btn">
+                <input type="password" id="set-openai-key" placeholder="sk-..." autocomplete="off" />
+                <button type="button" class="btn-mini toggle-vis" data-input="set-openai-key">Lihat</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="set-openai-url">Base URL</label>
+              <input type="url" id="set-openai-url" placeholder="https://api.openai.com/v1" />
+            </div>
+            <div class="field field-last">
+              <label for="set-openai-model">Model</label>
+              <input type="text" id="set-openai-model" placeholder="gpt-4o-mini" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-group">
+        <h2 class="section-title">Profil Magang</h2>
+        <div class="field">
+          <label for="set-role">Posisi / Divisi Magang <span class="label-opt">(Opsional)</span></label>
+          <input type="text" id="set-role" placeholder="Contoh: QA Engineer / Web Developer / Admin" />
+        </div>
+
+        <div class="row-2">
+          <div class="field field-last">
+            <label for="set-start-date">Tanggal Mulai Magang</label>
+            <input type="date" id="set-start-date" />
+          </div>
+          <div class="field field-last">
+            <label for="set-tone">Gaya Bahasa</label>
+            <select id="set-tone">
+              <option value="formal">Formal</option>
+              <option value="semi-formal">Semi-Formal</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="button-row">
+        <button type="button" id="btn-save-settings" class="btn btn-primary">Simpan Pengaturan</button>
+        <button type="button" id="btn-test-ai" class="btn btn-secondary">Test AI</button>
+      </div>
+
+      <div id="settings-status" class="status-banner" role="status" aria-live="polite" hidden></div>
+    </section>
+  </main>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

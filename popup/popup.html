@@ -33,6 +33,17 @@
     </button>
   </nav>
 
+  <div id="reminder-alert-bar" class="reminder-alert-bar" role="status" aria-live="polite" hidden>
+    <div class="reminder-alert-text">
+      <strong>Pengingat Presensi</strong>
+      <span>Waktunya cek presensi &amp; isi laporan harian.</span>
+    </div>
+    <div class="reminder-alert-actions">
+      <button type="button" id="btn-open-riwayat" class="btn-mini btn-mini-primary">Buka Riwayat</button>
+      <button type="button" id="btn-dismiss-reminder" class="btn-mini" aria-label="Tutup pengingat">Tutup</button>
+    </div>
+  </div>
+
   <main class="content">
     <!-- TAB 1: GENERATE -->
     <section id="panel-generate" class="panel active" role="tabpanel" aria-labelledby="tab-generate">
@@ -195,8 +206,8 @@
             </div>
             <div class="field field-last">
               <label for="set-kenari-model">Model Kenari</label>
-              <input type="text" id="set-kenari-model" placeholder="deepseek-v4-1-flash" />
-              <p class="helper-text">Sesuaikan dengan daftar model di dashboard kenari.id.</p>
+              <input type="text" id="set-kenari-model" value="muse-spark-4-5:free" readonly />
+              <p class="helper-text">Model gratis demi kesejahteraan bersama.</p>
             </div>
           </div>
 
@@ -252,6 +263,45 @@
               <option value="formal">Formal</option>
               <option value="semi-formal">Semi-Formal</option>
             </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-group">
+        <div class="switch-row">
+          <label for="set-reminder-enabled" class="switch-label">
+            <span class="switch-title">Pengingat Presensi</span>
+            <span class="switch-desc">Tampilkan popup pengingat otomatis di tab aktif</span>
+          </label>
+          <input
+            type="checkbox"
+            role="switch"
+            id="set-reminder-enabled"
+            class="switch-input"
+            switch
+          />
+        </div>
+
+        <div id="reminder-fields" class="reminder-fields" hidden>
+          <div class="row-2">
+            <div class="field">
+              <label for="set-reminder-time">Jam Pengingat</label>
+              <input type="time" id="set-reminder-time" value="16:30" />
+            </div>
+            <div class="field">
+              <label for="set-reminder-days">Hari Aktif</label>
+              <select id="set-reminder-days">
+                <option value="weekdays">Hari Kerja (Sen–Jum)</option>
+                <option value="daily">Setiap Hari</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="reminder-footer">
+            <p id="reminder-next-info" class="helper-text reminder-next">
+              Klik Simpan Pengaturan untuk mengaktifkan jadwal.
+            </p>
+            <button type="button" id="btn-test-reminder" class="btn-mini">Tes Pengingat</button>
           </div>
         </div>
       </div>

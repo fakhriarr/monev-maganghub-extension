@@ -1,4 +1,5 @@
 import {
+  FIXED_KENARI_MODEL,
   getSettings,
   getCurriculum,
   getLastGenerated,
@@ -7,11 +8,14 @@ import {
   getTodayISO
 } from '../shared/storage.js';
 
+const ALL_SITES_ORIGINS = ['https://*/*', 'http://*/*'];
+
 let activeTab = null;
 let pageStatus = { isMagangHub: false, formDetected: false };
 let currentCurriculum = [];
 let currentSettings = null;
 let variationCounter = 0;
+let hasAllSitesPermission = false;
 
 // DOM references
 const pageBadge = document.getElementById('page-badge');
@@ -62,6 +66,15 @@ const setOpenaiModel = document.getElementById('set-openai-model');
 const setRole = document.getElementById('set-role');
 const setStartDate = document.getElementById('set-start-date');
 const setTone = document.getElementById('set-tone');
+const setReminderEnabled = document.getElementById('set-reminder-enabled');
+const reminderFields = document.getElementById('reminder-fields');
+const setReminderTime = document.getElementById('set-reminder-time');
+const setReminderDays = document.getElementById('set-reminder-days');
+const reminderNextInfo = document.getElementById('reminder-next-info');
+const btnTestReminder = document.getElementById('btn-test-reminder');
+const reminderAlertBar = document.getElementById('reminder-alert-bar');
+const btnOpenRiwayat = document.getElementById('btn-open-riwayat');
+const btnDismissReminder = document.getElementById('btn-dismiss-reminder');
 const btnSaveSettings = document.getElementById('btn-save-settings');
 const btnTestAi = document.getElementById('btn-test-ai');
 const settingsStatus = document.getElementById('settings-status');
@@ -231,7 +244,7 @@ function populateSettingsForm(settings) {
   setProvider.value = settings.provider || 'kenari';
   setKenariKey.value = settings.kenariApiKey || '';
   setKenariUrl.value = settings.kenariBaseUrl || 'https://kenari.id/v1';
-  setKenariModel.value = settings.kenariModel || 'deepseek-v4-1-flash';
+  setKenariModel.value = FIXED_KENARI_MODEL;
   setGeminiKey.value = settings.geminiApiKey || '';
   setGeminiModel.value = settings.geminiModel || 'gemini-2.5-flash';
   setOpenaiKey.value = settings.openaiApiKey || '';
@@ -240,6 +253,9 @@ function populateSettingsForm(settings) {
   setRole.value = settings.internRole || '';
   setStartDate.value = settings.startDate || '';
   setTone.value = settings.tone || 'formal';
+  setReminderEnabled.checked = Boolean(settings.reminderEnabled);
+  setReminderTime.value = settings.reminderTime || '16:30';
+  setReminderDays.value = settings.reminderDays || 'weekdays';
   syncSettingsVisibility();
 }
 
@@ -250,6 +266,59 @@ function syncSettingsVisibility() {
   kenariFields.hidden = prov !== 'kenari';
   geminiFields.hidden = prov !== 'gemini';
   openaiFields.hidden = prov !== 'openai';
+  reminderFields.hidden = !setReminderEnabled.checked;
+}
+
+function formatNextReminderTime(timestamp) {
+  if (!timestamp) return 'Klik Simpan Pengaturan untuk mengaktifkan jadwal.';
+  const target = new Date(timestamp);
+  if (Number.isNaN(target.getTime())) return '';
+
+  const now = new Date();
+  const isToday =
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate();
+
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  const isTomorrow =
+    target.getFullYear() === tomorrow.getFullYear() &&
+    target.getMonth() === tomorrow.getMonth() &&
+    target.getDate() === tomorrow.getDate();
+
+  const hh = String(target.getHours()).padStart(2, '0');
+  const mm = String(target.getMinutes()).padStart(2, '0');
+
+  if (isToday) return `Jadwal berikutnya: Hari ini, ${hh}:${mm}`;
+  if (isTomorrow) return `Jadwal berikutnya: Besok, ${hh}:${mm}`;
+
+  const dayName = new Intl.DateTimeFormat('id-ID', { weekday: 'long' }).format(target);
+  return `Jadwal berikutnya: ${dayName}, ${hh}:${mm}`;
+}
+
+async function refreshReminderStatus() {
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'GET_REMINDER_STATUS' });
+    if (res?.ok) {
+      if (reminderAlertBar) {
+        reminderAlertBar.hidden = !res.pendingBadge;
+      }
+      if (!setReminderEnabled.checked) {
+        reminderNextInfo.textContent = 'Pengingat presensi sedang nonaktif.';
+      } else if (res.enabled && res.nextAt) {
+        reminderNextInfo.textContent = formatNextReminderTime(res.nextAt);
+      } else {
+        reminderNextInfo.textContent = 'Klik Simpan Pengaturan untuk mengaktifkan jadwal.';
+      }
+      return;
+    }
+  } catch {
+    // Fallback text below
+  }
+  reminderNextInfo.textContent = setReminderEnabled.checked
+    ? 'Klik Simpan Pengaturan untuk mengaktifkan jadwal.'
+    : 'Pengingat presensi sedang nonaktif.';
 }
 
 async function sendMessageToTab(tabId, message) {
@@ -565,6 +634,55 @@ btnClearCurriculum.addEventListener('click', async () => {
 // Settings tab events
 setMode.addEventListener('change', syncSettingsVisibility);
 setProvider.addEventListener('change', syncSettingsVisibility);
+setReminderEnabled.addEventListener('change', () => {
+  syncSettingsVisibility();
+  if (setReminderEnabled.checked) {
+    reminderNextInfo.textContent = 'Klik Simpan Pengaturan untuk mengaktifkan jadwal.';
+  }
+});
+setReminderTime.addEventListener('change', () => {
+  reminderNextInfo.textContent = 'Klik Simpan Pengaturan untuk memperbarui jadwal.';
+});
+setReminderDays.addEventListener('change', () => {
+  reminderNextInfo.textContent = 'Klik Simpan Pengaturan untuk memperbarui jadwal.';
+});
+
+btnTestReminder.addEventListener('click', async () => {
+  const payload = collectSettingsFromUI();
+
+  // Request optional host permission synchronously as first step of click gesture
+  if (!hasAllSitesPermission) {
+    try {
+      hasAllSitesPermission = await chrome.permissions.request({
+        origins: ALL_SITES_ORIGINS
+      });
+    } catch {
+      // Fall back gracefully if permission prompt cannot open
+    }
+  }
+
+  btnTestReminder.disabled = true;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: 'TEST_REMINDER',
+      settings: payload
+    });
+    if (res?.ok) {
+      await refreshReminderStatus();
+      const actionLabel =
+        res.delivered === 'in-tab'
+          ? 'Popup pengingat ditampilkan di tab aktif!'
+          : 'Popup pengingat dibuka lewat jendela fallback (tab aktif adalah halaman internal atau izin belum diberikan).';
+      showBanner(settingsStatus, actionLabel, 'ok');
+    } else {
+      throw new Error(res?.error || 'Gagal menjalankan tes pengingat.');
+    }
+  } catch (err) {
+    showBanner(settingsStatus, `Tes pengingat gagal: ${err.message}`, 'err');
+  } finally {
+    btnTestReminder.disabled = false;
+  }
+});
 
 document.querySelectorAll('.toggle-vis').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -582,7 +700,7 @@ function collectSettingsFromUI() {
     provider: setProvider.value,
     kenariApiKey: setKenariKey.value.trim(),
     kenariBaseUrl: setKenariUrl.value.trim() || 'https://kenari.id/v1',
-    kenariModel: setKenariModel.value.trim() || 'deepseek-v4-1-flash',
+    kenariModel: FIXED_KENARI_MODEL,
     geminiApiKey: setGeminiKey.value.trim(),
     geminiModel: setGeminiModel.value.trim() || 'gemini-2.5-flash',
     openaiApiKey: setOpenaiKey.value.trim(),
@@ -590,12 +708,31 @@ function collectSettingsFromUI() {
     openaiModel: setOpenaiModel.value.trim() || 'gpt-4o-mini',
     internRole: setRole.value.trim(),
     startDate: setStartDate.value,
-    tone: setTone.value
+    tone: setTone.value,
+    reminderEnabled: setReminderEnabled.checked,
+    reminderTime: setReminderTime.value || '16:30',
+    reminderDays: setReminderDays.value || 'weekdays'
   };
 }
 
 btnSaveSettings.addEventListener('click', async () => {
   const payload = collectSettingsFromUI();
+
+  // Request optional host permission synchronously as first step of click gesture
+  let permNotice = '';
+  if (payload.reminderEnabled && !hasAllSitesPermission) {
+    try {
+      hasAllSitesPermission = await chrome.permissions.request({
+        origins: ALL_SITES_ORIGINS
+      });
+      if (!hasAllSitesPermission) {
+        permNotice = ' (Izin tab ditolak: pengingat akan memakai jendela popup fallback.)';
+      }
+    } catch {
+      // Ignore if permission request cannot be shown
+    }
+  }
+
   const res = await chrome.runtime.sendMessage({
     type: 'SAVE_SETTINGS',
     settings: payload
@@ -605,7 +742,12 @@ btnSaveSettings.addEventListener('click', async () => {
     updateModeIndicator(currentSettings);
     populateTopicSelect();
     await notifyContentRefresh();
-    showBanner(settingsStatus, 'Pengaturan berhasil disimpan!', 'ok');
+    if (res.reminderSchedule?.scheduled && res.reminderSchedule.nextAt) {
+      reminderNextInfo.textContent = formatNextReminderTime(res.reminderSchedule.nextAt);
+    } else {
+      reminderNextInfo.textContent = 'Pengingat presensi sedang nonaktif.';
+    }
+    showBanner(settingsStatus, `Pengaturan berhasil disimpan!${permNotice}`, 'ok');
   } else {
     showBanner(settingsStatus, 'Gagal menyimpan pengaturan.', 'err');
   }
@@ -636,16 +778,31 @@ btnTestAi.addEventListener('click', async () => {
   }
 });
 
-const isFloatingMode =
-  new URLSearchParams(window.location.search).get('floating') === '1';
+btnOpenRiwayat?.addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'OPEN_RIWAYAT_TAB' });
+  if (reminderAlertBar) reminderAlertBar.hidden = true;
+});
+
+btnDismissReminder?.addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'DISMISS_REMINDER_BADGE' });
+  if (reminderAlertBar) reminderAlertBar.hidden = true;
+});
+
+const urlParams = new URLSearchParams(window.location.search);
+const isFloatingMode = urlParams.get('floating') === '1';
+const isStandaloneMode = urlParams.get('standalone') === '1';
 
 function setupFloatingBridge() {
+  if (isStandaloneMode) {
+    document.body.classList.add('standalone-mode');
+  }
   if (!isFloatingMode || window.parent === window) return;
 
   document.body.classList.add('floating-mode');
 
   const headerEl = document.querySelector('.app-header');
   const tabsEl = document.querySelector('.tabs');
+  const alertEl = document.getElementById('reminder-alert-bar');
   const mainEl = document.querySelector('.content');
 
   let lastPostedHeight = 0;
@@ -653,6 +810,7 @@ function setupFloatingBridge() {
     const measured =
       (headerEl?.offsetHeight || 0) +
       (tabsEl?.offsetHeight || 0) +
+      (alertEl && !alertEl.hidden ? alertEl.offsetHeight : 0) +
       (mainEl?.offsetHeight || 0);
     if (measured > 0 && Math.abs(measured - lastPostedHeight) >= 2) {
       lastPostedHeight = measured;
@@ -669,6 +827,7 @@ function setupFloatingBridge() {
   if (mainEl) ro.observe(mainEl);
   if (headerEl) ro.observe(headerEl);
   if (tabsEl) ro.observe(tabsEl);
+  if (alertEl) ro.observe(alertEl);
 
   window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
@@ -684,19 +843,21 @@ async function init() {
   setupFloatingBridge();
   reportDateInput.value = getTodayISO();
 
-  const [settings, curriculum, lastGenerated] = await Promise.all([
+  const [settings, curriculum, lastGenerated, hostPerm] = await Promise.all([
     getSettings(),
     getCurriculum(),
-    getLastGenerated()
+    getLastGenerated(),
+    chrome.permissions.contains({ origins: ALL_SITES_ORIGINS }).catch(() => false)
   ]);
 
+  hasAllSitesPermission = Boolean(hostPerm);
   currentSettings = settings;
   currentCurriculum = curriculum;
 
   populateSettingsForm(settings);
   updateModeIndicator(settings);
   renderCurriculumList();
-  await queryActiveTabStatus();
+  await Promise.all([queryActiveTabStatus(), refreshReminderStatus()]);
   populateTopicSelect();
 
   if (lastGenerated) {

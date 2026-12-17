@@ -5,6 +5,7 @@
   "description": "Generate laporan harian Monev MagangHub sesuai jadwal kurikulum (AI & Offline). Pengiriman tetap manual oleh pengguna.",
   "permissions": [
     "activeTab",
+    "alarms",
     "storage",
     "tabs",
     "scripting"
@@ -17,6 +18,10 @@
     "https://api.openai.com/*",
     "https://api.groq.com/*",
     "https://openrouter.ai/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
   ],
   "icons": {
     "16": "icons/icon-16.png",
@@ -34,18 +39,11 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "popup/popup.html"
-      ],
-      "matches": [
-        "<all_urls>"
-      ]
-    },
-    {
-      "resources": [
+        "popup/popup.html",
         "icons/icon-48.png"
       ],
       "matches": [
-        "https://*.maganghub.kemnaker.go.id/*"
+        "<all_urls>"
       ]
     }
   ],

@@ -1,4 +1,5 @@
 // Hybrid Monev MagangHub Report Generator (AI API + Rich Offline Fallback)
+import { FIXED_KENARI_MODEL } from './storage.js';
 
 const MIN_REQUIRED_CHARS = 105; // Safe margin above MagangHub's 100-character minimum
 const MAX_NATURAL_CHARS = 255; // Keeps each field concise and human-like (~18-35 words)
@@ -407,7 +408,7 @@ export async function generateMonevReport({
         aiResult = await callOpenAICompatibleAPI({
           apiKey: settings.kenariApiKey,
           baseUrl: settings.kenariBaseUrl || 'https://kenari.id/v1',
-          model: settings.kenariModel || 'deepseek-v4-1-flash',
+          model: FIXED_KENARI_MODEL,
           prompt
         });
       } else if (provider === 'gemini') {
@@ -482,7 +483,7 @@ export async function testAIConnection(settings) {
     if (!settings.kenariApiKey?.trim()) {
       throw new Error('Kenari API Key (kn-...) belum diisi.');
     }
-    const model = settings.kenariModel || 'deepseek-v4-1-flash';
+    const model = FIXED_KENARI_MODEL;
     await callOpenAICompatibleAPI({
       apiKey: settings.kenariApiKey,
       baseUrl: settings.kenariBaseUrl || 'https://kenari.id/v1',

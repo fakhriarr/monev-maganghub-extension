@@ -4,15 +4,18 @@ export const STORAGE_KEYS = {
   SETTINGS: 'monev_settings',
   CURRICULUM: 'monev_curriculum',
   HISTORY: 'monev_history',
-  LAST_GENERATED: 'monev_last_generated'
+  LAST_GENERATED: 'monev_last_generated',
+  REMINDER_STATE: 'monev_reminder_state'
 };
+
+export const FIXED_KENARI_MODEL = 'muse-spark-4-5:free';
 
 export const DEFAULT_SETTINGS = {
   mode: 'hybrid', // 'hybrid' | 'ai' | 'offline'
   provider: 'kenari', // 'kenari' | 'gemini' | 'openai'
   kenariApiKey: '',
   kenariBaseUrl: 'https://kenari.id/v1',
-  kenariModel: 'deepseek-v4-1-flash',
+  kenariModel: FIXED_KENARI_MODEL,
   geminiApiKey: '',
   geminiModel: 'gemini-2.5-flash',
   openaiApiKey: '',
@@ -21,17 +24,28 @@ export const DEFAULT_SETTINGS = {
   internRole: '',
   startDate: '', // YYYY-MM-DD, optional for automatic day-to-topic mapping
   tone: 'formal', // 'formal' | 'semi-formal'
-  minChars: 115
+  minChars: 115,
+  reminderEnabled: false,
+  reminderTime: '16:30', // HH:MM (24-hour)
+  reminderDays: 'weekdays' // 'weekdays' | 'daily'
 };
 
 export async function getSettings() {
   const result = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
-  return { ...DEFAULT_SETTINGS, ...(result[STORAGE_KEYS.SETTINGS] || {}) };
+  return {
+    ...DEFAULT_SETTINGS,
+    ...(result[STORAGE_KEYS.SETTINGS] || {}),
+    kenariModel: FIXED_KENARI_MODEL
+  };
 }
 
 export async function saveSettings(partial) {
   const current = await getSettings();
-  const merged = { ...current, ...partial };
+  const merged = {
+    ...current,
+    ...partial,
+    kenariModel: FIXED_KENARI_MODEL
+  };
   await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: merged });
   return merged;
 }
@@ -95,6 +109,22 @@ export async function saveLastGenerated(data) {
 export async function getLastGenerated() {
   const result = await chrome.storage.local.get(STORAGE_KEYS.LAST_GENERATED);
   return result[STORAGE_KEYS.LAST_GENERATED] || null;
+}
+
+export async function getReminderState() {
+  const result = await chrome.storage.local.get(STORAGE_KEYS.REMINDER_STATE);
+  return {
+    lastTriggeredDate: '',
+    pendingBadge: false,
+    ...(result[STORAGE_KEYS.REMINDER_STATE] || {})
+  };
+}
+
+export async function saveReminderState(partial) {
+  const current = await getReminderState();
+  const merged = { ...current, ...partial };
+  await chrome.storage.local.set({ [STORAGE_KEYS.REMINDER_STATE]: merged });
+  return merged;
 }
 
 /**

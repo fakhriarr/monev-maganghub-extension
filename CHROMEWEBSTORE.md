@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — Monev MagangHub Generator
 
-> Last Updated: 2026-12-16
+> Last Updated: 2026-12-17
 
 ## Store Listing
 
@@ -59,10 +59,12 @@ Indonesian
 | Permission | Type | Justification |
 |------------|------|---------------|
 | `activeTab` | permissions | Displays the rounded floating assistant panel on the currently active tab only when the user clicks the extension toolbar icon, without requiring broad all-sites host permissions. |
+| `alarms` | permissions | Schedules the optional daily attendance reminder (disabled by default) at the user's chosen time so it continues working reliably when the service worker is idle. |
 | `storage` | permissions | Stores the user's scanned/manual curriculum topics, daily report history (to avoid repetitive phrasing), and preferred generator settings locally in the browser. |
 | `tabs` | permissions | Checks whether the active tab is a MagangHub page so the popup can show form readiness status and send fill/scan actions to the active tab. |
 | `scripting` | permissions | Injects the form-filling and curriculum-scanning helper into already-open MagangHub tabs when the user clicks Scan or Generate from the popup without requiring a manual page reload. |
 | `https://*.maganghub.kemnaker.go.id/*` | host_permissions | Detects the three daily report fields on the Monev MagangHub form and scans curriculum topics from the MagangHub curriculum page. |
+| `https://*/*`, `http://*/*` | optional_host_permissions | Requested only if the user explicitly enables the "Automatic in-tab popup reminder" option, so the scheduled attendance reminder toast can appear on whichever webpage tab is currently active. |
 | `https://kenari.id/*`, `https://*.kenari.id/*` | host_permissions | Optional AI provider: sends the selected curriculum topic to Kenari AI when the user configures their own Kenari API key. |
 | `https://generativelanguage.googleapis.com/*` | host_permissions | Optional AI provider: sends the selected curriculum topic to Google Gemini API when the user configures their own Gemini API key. |
 | `https://api.openai.com/*`, `https://api.groq.com/*`, `https://openrouter.ai/*` | host_permissions | Optional OpenAI-compatible AI providers: sends the selected curriculum topic when the user configures their own API key for one of these services. |

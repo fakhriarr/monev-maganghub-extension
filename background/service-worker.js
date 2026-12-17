@@ -1,4 +1,4 @@
-// Service Worker v1.0.5 (Human-like natural Indonesian tone + Date-aware curriculum)
+// Service Worker v1.0.6 (Floating panel + Scheduled Presensi Reminder + Hybrid AI Generator)
 import {
   getSettings,
   saveSettings,
@@ -7,14 +7,241 @@ import {
   getHistory,
   addHistory,
   saveLastGenerated,
+  getReminderState,
+  saveReminderState,
   resolveTopicForDate,
   getTodayISO
 } from '../shared/storage.js';
 import { generateMonevReport, testAIConnection } from '../shared/generator.js';
 
+const REMINDER_ALARM_NAME = 'monev-presensi-reminder';
+const REMINDER_URL = 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat';
+
+function parseTimeHHMM(timeStr) {
+  const match = String(timeStr || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return { hours: 16, minutes: 30 };
+  const hours = Math.min(23, Math.max(0, Number(match[1])));
+  const minutes = Math.min(59, Math.max(0, Number(match[2])));
+  return { hours, minutes };
+}
+
+function isValidReminderDay(dateObj, daysMode) {
+  if (daysMode === 'daily') return true;
+  const dow = dateObj.getDay();
+  return dow !== 0 && dow !== 6;
+}
+
+function computeNextReminderTimestamp(timeStr, daysMode, skipToday = false) {
+  const { hours, minutes } = parseTimeHHMM(timeStr);
+  const now = new Date();
+  const candidate = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    hours,
+    minutes,
+    0,
+    0
+  );
+
+  if (skipToday || candidate.getTime() <= now.getTime() + 5000) {
+    candidate.setDate(candidate.getDate() + 1);
+  }
+
+  let guard = 0;
+  while (!isValidReminderDay(candidate, daysMode) && guard < 8) {
+    candidate.setDate(candidate.getDate() + 1);
+    guard += 1;
+  }
+
+  return candidate.getTime();
+}
+
+async function clearReminderBadge() {
+  try {
+    await chrome.action.setBadgeText({ text: '' });
+  } catch {
+    // Ignore badge API errors
+  }
+  await saveReminderState({ pendingBadge: false });
+}
+
+async function setReminderBadge() {
+  try {
+    await chrome.action.setBadgeText({ text: '!' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#dc2626' });
+  } catch {
+    // Ignore badge API errors
+  }
+  await saveReminderState({ pendingBadge: true });
+}
+
+async function openOrFocusRiwayatTab() {
+  const existingTabs = await chrome.tabs.query({
+    url: 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat*'
+  });
+
+  if (existingTabs.length > 0 && existingTabs[0].id) {
+    const targetTab = existingTabs[0];
+    try {
+      await chrome.windows.update(targetTab.windowId, { focused: true });
+    } catch {
+      // Ignore if window cannot be focused
+    }
+    await chrome.tabs.update(targetTab.id, { active: true });
+  } else {
+    await chrome.tabs.create({ url: REMINDER_URL, active: true });
+  }
+
+  await clearReminderBadge();
+}
+
+async function showFloatingReminderToast() {
+  await setReminderBadge();
+
+  try {
+    const windows = await chrome.windows.getAll({
+      populate: true,
+      windowTypes: ['normal']
+    });
+    const targetWindow = windows.find((w) => w.focused) || windows[0];
+    const activeTab = targetWindow?.tabs?.find((t) => t.active);
+
+    if (activeTab?.id && /^https?:\/\//i.test(activeTab.url || '')) {
+      await chrome.scripting.executeScript({
+        target: { tabId: activeTab.id },
+        files: ['content/reminder-toast.js']
+      });
+      return { delivered: 'in-tab' };
+    }
+  } catch {
+    // Active tab is restricted or host permission was not granted — fall through to fallback window
+  }
+
+  // Fallback: open compact standalone window with reminder banner at top
+  await chrome.windows.create({
+    url: chrome.runtime.getURL('popup/popup.html?standalone=1'),
+    type: 'popup',
+    width: 416,
+    height: 540
+  });
+  return { delivered: 'fallback-window' };
+}
+
+async function syncReminderAlarm(settings, { allowTodayIfFuture = false } = {}) {
+  await chrome.alarms.clear(REMINDER_ALARM_NAME);
+
+  if (!settings.reminderEnabled) {
+    await clearReminderBadge();
+    return { scheduled: false, nextAt: null };
+  }
+
+  const state = await getReminderState();
+  const today = getTodayISO();
+  let skipToday = state.lastTriggeredDate === today;
+
+  if (allowTodayIfFuture && skipToday) {
+    const { hours, minutes } = parseTimeHHMM(settings.reminderTime);
+    const todayTarget = new Date();
+    todayTarget.setHours(hours, minutes, 0, 0);
+    if (todayTarget.getTime() > Date.now() + 5000) {
+      await saveReminderState({ lastTriggeredDate: '' });
+      skipToday = false;
+    }
+  }
+
+  const when = computeNextReminderTimestamp(
+    settings.reminderTime,
+    settings.reminderDays,
+    skipToday
+  );
+  await chrome.alarms.create(REMINDER_ALARM_NAME, { when });
+  return { scheduled: true, nextAt: when };
+}
+
+async function triggerPresensiReminder(settings, { isTest = false } = {}) {
+  if (!isTest) {
+    if (!settings.reminderEnabled) return { delivered: 'disabled' };
+    const now = new Date();
+    if (!isValidReminderDay(now, settings.reminderDays)) {
+      await syncReminderAlarm(settings);
+      return { delivered: 'skipped-day' };
+    }
+
+    const today = getTodayISO();
+    const state = await getReminderState();
+    if (state.lastTriggeredDate === today) {
+      await syncReminderAlarm(settings);
+      return { delivered: 'already-triggered' };
+    }
+
+    await saveReminderState({ lastTriggeredDate: today });
+  }
+
+  const outcome = await showFloatingReminderToast();
+
+  if (!isTest) {
+    await syncReminderAlarm(settings);
+  }
+  return outcome;
+}
+
+async function checkMissedReminderOnStartup() {
+  const settings = await getSettings();
+  if (!settings.reminderEnabled) {
+    await syncReminderAlarm(settings);
+    return;
+  }
+
+  const now = new Date();
+  const today = getTodayISO();
+  const state = await getReminderState();
+
+  if (isValidReminderDay(now, settings.reminderDays) && state.lastTriggeredDate !== today) {
+    const { hours, minutes } = parseTimeHHMM(settings.reminderTime);
+    const scheduledToday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      hours,
+      minutes,
+      0,
+      0
+    );
+
+    if (now.getTime() >= scheduledToday.getTime()) {
+      await triggerPresensiReminder(settings);
+      return;
+    }
+  }
+
+  await syncReminderAlarm(settings);
+}
+
+// Top-level lifecycle listeners
 chrome.runtime.onInstalled.addListener(async () => {
   const settings = await getSettings();
-  await saveSettings(settings);
+  const saved = await saveSettings(settings);
+  await syncReminderAlarm(saved);
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  await checkMissedReminderOnStartup();
+});
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm?.name !== REMINDER_ALARM_NAME) return;
+  const settings = await getSettings();
+  await triggerPresensiReminder(settings);
+});
+
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  if (changeInfo.status !== 'complete') return;
+  if (!tab?.url?.startsWith(REMINDER_URL)) return;
+  const state = await getReminderState();
+  if (state.pendingBadge) {
+    await clearReminderBadge();
+  }
 });
 
 // Toggle rounded floating panel on the active tab when clicking the extension icon.
@@ -33,7 +260,7 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 
   await chrome.windows.create({
-    url: chrome.runtime.getURL('popup/popup.html'),
+    url: chrome.runtime.getURL('popup/popup.html?standalone=1'),
     type: 'popup',
     width: 416,
     height: 640
@@ -151,7 +378,54 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         case 'SAVE_SETTINGS': {
           const saved = await saveSettings(message.settings || {});
-          sendResponse({ ok: true, settings: saved });
+          const reminderSchedule = await syncReminderAlarm(saved, {
+            allowTodayIfFuture: true
+          });
+          sendResponse({ ok: true, settings: saved, reminderSchedule });
+          break;
+        }
+
+        case 'GET_REMINDER_STATUS': {
+          const [settings, state, alarm] = await Promise.all([
+            getSettings(),
+            getReminderState(),
+            chrome.alarms.get(REMINDER_ALARM_NAME)
+          ]);
+          let nextAt = alarm?.scheduledTime || null;
+          if (settings.reminderEnabled && !nextAt) {
+            const synced = await syncReminderAlarm(settings);
+            nextAt = synced.nextAt;
+          }
+          sendResponse({
+            ok: true,
+            enabled: Boolean(settings.reminderEnabled),
+            nextAt,
+            pendingBadge: Boolean(state.pendingBadge)
+          });
+          break;
+        }
+
+        case 'OPEN_RIWAYAT_TAB': {
+          await openOrFocusRiwayatTab();
+          sendResponse({ ok: true });
+          break;
+        }
+
+        case 'DISMISS_REMINDER_BADGE': {
+          await clearReminderBadge();
+          sendResponse({ ok: true });
+          break;
+        }
+
+        case 'TEST_REMINDER': {
+          const merged = message.settings
+            ? { ...(await getSettings()), ...message.settings }
+            : await getSettings();
+          const outcome = await triggerPresensiReminder(merged, { isTest: true });
+          sendResponse({
+            ok: true,
+            delivered: outcome?.delivered || ''
+          });
           break;
         }
 

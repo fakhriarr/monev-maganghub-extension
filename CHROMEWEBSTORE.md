@@ -60,7 +60,7 @@ Indonesian
 |------------|------|---------------|
 | `activeTab` | permissions | Displays the rounded floating assistant panel on the currently active tab only when the user clicks the extension toolbar icon, without requiring broad all-sites host permissions. |
 | `alarms` | permissions | Schedules the optional daily attendance reminder (disabled by default) at the user's chosen time so it continues working reliably when the service worker is idle. |
-| `notifications` | permissions | Displays an optional OS system notification when the user enables the attendance reminder with System or Both mode; clicking it opens the MagangHub attendance history page. |
+| `notifications` | permissions | Displays an optional OS system notification when the user enables the attendance reminder with System or Both mode; clicking it opens the MagangHub attendance history page. When the MagangHub PWA window is open, the notification is instead posted from the PWA tab itself (Web Notification API) so the click is handled inside the PWA context. |
 | `storage` | permissions | Stores the user's scanned/manual curriculum topics, daily report history (to avoid repetitive phrasing), and preferred generator settings locally in the browser. |
 | `tabs` | permissions | Checks whether the active tab is a MagangHub page so the popup can show form readiness status and send fill/scan actions to the active tab. |
 | `scripting` | permissions | Injects the form-filling and curriculum-scanning helper into already-open MagangHub tabs when the user clicks Scan or Generate from the popup without requiring a manual page reload. |
@@ -118,6 +118,8 @@ Indonesian
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.0.6 | 2026-12-17 | OS reminder notification is posted from the MagangHub PWA tab when it is open (Web Notification API with on-show verification and chrome.notifications fallback). Clicking it navigates the PWA in-place to Riwayat; on macOS the app window cannot be raised via chrome.windows, so a replacement window is recreated in the foreground. Fallback routing prefers an open PWA over spawning duplicate browser tabs. | Draft |
+| 1.0.5 | 2026-12-16 | PWA floating launcher, selectable tab/system/both presensi reminder channels, scheduled reminder with missed-reminder recovery, and PWA-aware Riwayat navigation. | Draft |
 | 1.0.4 | 2026-12-15 | Improved natural formal Indonesian tone, date-aware curriculum scheduling, Kenari AI / Gemini / OpenAI-compatible support, and collapsible form toolbar | Draft |
 
 ## Review Notes

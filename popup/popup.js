@@ -664,7 +664,10 @@ btnTestReminder.addEventListener('click', async () => {
     if (res?.ok) {
       await refreshReminderStatus();
       let actionLabel = 'Pengingat presensi telah dijalankan!';
-      if (res.channel === 'both') {
+      if (res.pwaDelivered) {
+        actionLabel =
+          'Notifikasi terkirim dari jendela PWA MagangHub — klik notifikasi akan membuka Riwayat di dalam PWA.';
+      } else if (res.channel === 'both') {
         actionLabel =
           res.delivered === 'in-tab'
             ? 'Popup tab & notifikasi sistem berhasil dikirim!'

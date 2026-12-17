@@ -1,4 +1,8 @@
 // Service Worker v1.0.6 (Floating panel + Scheduled Presensi Reminder + Hybrid AI Generator)
+// Reminder improvement: when a MagangHub PWA window is open, the OS reminder is posted
+// from the PWA tab itself (Web Notification API). Clicking it navigates the PWA in-place
+// to Riwayat and recreates its window in the foreground — on macOS the app window cannot
+// be raised via chrome.windows (shim identity), so a replacement window is created instead.
 import {
   getSettings,
   saveSettings,
@@ -17,6 +21,7 @@ import { generateMonevReport, testAIConnection } from '../shared/generator.js';
 const REMINDER_ALARM_NAME = 'monev-presensi-reminder';
 const REMINDER_NOTIFICATION_ID = 'monev-presensi-notif';
 const REMINDER_URL = 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat';
+const MAGANGHUB_HOST_RE = /^https:\/\/([a-z0-9-]+\.)?maganghub\.kemnaker\.go\.id(\/|$)/i;
 
 function parseTimeHHMM(timeStr) {
   const match = String(timeStr || '').match(/^(\d{1,2}):(\d{2})$/);
@@ -78,28 +83,18 @@ async function setReminderBadge() {
 }
 
 async function openOrFocusRiwayatTab(senderTab = null) {
-  // If triggered from inside a PWA ('app'/'popup') window, navigate right inside that PWA window.
-  // (On macOS, clicking a Brave OS notification or a button inside Brave Browser cannot switch
-  // OS foreground focus to a separate PWA app shim, so those should always open/focus inside Brave.)
-  if (senderTab?.id) {
-    try {
-      const senderWin = await chrome.windows.get(senderTab.windowId);
-      if (
-        senderWin &&
-        senderWin.type !== 'normal' &&
-        /^https:\/\/([a-z0-9-]+\.)?maganghub\.kemnaker\.go\.id(\/|$)/i.test(senderTab.url || '')
-      ) {
-        const alreadyOnRiwayat = (senderTab.url || '').startsWith(REMINDER_URL);
-        await chrome.tabs.update(
-          senderTab.id,
-          alreadyOnRiwayat ? { active: true } : { url: REMINDER_URL, active: true }
-        );
-        await clearReminderBadge();
-        return;
-      }
-    } catch {
-      // Fall through to normal browser tab handling
-    }
+  // Navigate the originating tab in-place whenever the action comes from a
+  // MagangHub tab (PWA app window or regular browser tab), so the user never
+  // gets a duplicate Riwayat tab spawned next to the page they clicked from.
+  if (senderTab?.id && MAGANGHUB_HOST_RE.test(senderTab.url || '')) {
+    console.log('[monev] riwayat: in-place from sender tab', senderTab.url);
+    const alreadyOnRiwayat = (senderTab.url || '').startsWith(REMINDER_URL);
+    await chrome.tabs.update(
+      senderTab.id,
+      alreadyOnRiwayat ? { active: true } : { url: REMINDER_URL, active: true }
+    );
+    await clearReminderBadge();
+    return;
   }
 
   // Find an existing Riwayat tab inside a normal browser window (avoiding hidden PWA shims)
@@ -117,6 +112,7 @@ async function openOrFocusRiwayatTab(senderTab = null) {
   }
 
   if (existingNormalTab?.id) {
+    console.log('[monev] riwayat: focusing existing browser tab', existingNormalTab.id);
     try {
       await chrome.windows.update(existingNormalTab.windowId, { focused: true });
     } catch {
@@ -124,6 +120,15 @@ async function openOrFocusRiwayatTab(senderTab = null) {
     }
     await chrome.tabs.update(existingNormalTab.id, { active: true });
   } else {
+    // No browser tab hosts the Riwayat page yet. Prefer navigating an open
+    // MagangHub PWA (app) window in-place instead of spawning a new tab
+    // inside Brave Browser.app.
+    if (await focusMagangHubAppWindow()) {
+      await clearReminderBadge();
+      return;
+    }
+
+    console.log('[monev] riwayat: no PWA window, spawning new browser tab');
     const targetWindow = normalWindows.find((w) => w.focused) || normalWindows[0];
     if (targetWindow?.id) {
       try {
@@ -142,6 +147,174 @@ async function openOrFocusRiwayatTab(senderTab = null) {
   }
 
   await clearReminderBadge();
+}
+
+/**
+ * Finds an open MagangHub PWA window (windowTypes 'app'), preferring the focused one.
+ * Returns { window, tab } or null when no app window is showing MagangHub.
+ */
+async function findMagangHubAppWindow() {
+  let appWindows;
+  try {
+    appWindows = await chrome.windows.getAll({ populate: true, windowTypes: ['app'] });
+  } catch {
+    return null;
+  }
+
+  let fallback = null;
+  for (const win of appWindows) {
+    const tab =
+      win.tabs?.find((t) => t.active && MAGANGHUB_HOST_RE.test(t.url || '')) ||
+      win.tabs?.find((t) => MAGANGHUB_HOST_RE.test(t.url || ''));
+    if (!tab?.id) continue;
+    if (win.focused) {
+      return { window: win, tab };
+    }
+    if (!fallback) {
+      fallback = { window: win, tab };
+    }
+  }
+  return fallback;
+}
+
+/**
+ * Navigates an open MagangHub PWA window in-place to the Riwayat page and tries
+ * to raise it. Returns true when the PWA window absorbed the navigation, so
+ * callers can skip spawning a duplicate browser tab.
+ */
+async function focusMagangHubAppWindow() {
+  const target = await findMagangHubAppWindow();
+  if (!target) {
+    console.log('[monev] no MagangHub app window open');
+    return false;
+  }
+
+  try {
+    if (target.window.state === 'minimized') {
+      await chrome.windows.update(target.window.id, { state: 'normal' });
+    }
+  } catch {
+    // Continue even if the window cannot be restored
+  }
+
+  const alreadyOnRiwayat = (target.tab.url || '').startsWith(REMINDER_URL);
+  try {
+    await chrome.tabs.update(
+      target.tab.id,
+      alreadyOnRiwayat ? { active: true } : { url: REMINDER_URL, active: true }
+    );
+  } catch (err) {
+    console.log('[monev] app window tab update failed:', err?.message);
+    return false;
+  }
+
+  const raised = await raiseOrRecreateAppWindow(target.window.id);
+  console.log('[monev] PWA window navigated to Riwayat, raised =', raised);
+  return true;
+}
+
+function isMacPlatform() {
+  const nav = typeof navigator !== 'undefined' ? navigator : null;
+  const platform = nav?.platform || nav?.userAgentData?.platform || '';
+  const userAgent = nav?.userAgent || '';
+  return /mac/i.test(platform) || /mac os x/i.test(userAgent);
+}
+
+/**
+ * Escalating raise for (PWA) windows:
+ * - Windows/Linux: direct focus → minimize/restore cycle → Dock attention
+ *   bounce → (if still failing) close and recreate the app window.
+ * - macOS: app windows live under their own app identity (Brave Browser
+ *   Apps shim). Neither windows.update({focused}) nor page-level window.focus()
+ *   can activate that app, and the windows API keeps reporting focused:true
+ *   regardless — so every check below would "pass" while nothing visibly
+ *   changes. Recreate the app window up front instead: a freshly created app
+ *   window reliably opens in the foreground.
+ * Returns true when the window ended up in the foreground.
+ */
+async function raiseOrRecreateAppWindow(winId, url = REMINDER_URL) {
+  if (isMacPlatform()) {
+    return recreateAppWindow(winId, url);
+  }
+
+  const settled = await raiseWindow(winId);
+  if (settled) return true;
+  return recreateAppWindow(winId, url);
+}
+
+/**
+ * Creates a replacement window (force-navigated to `url` because
+ * windows.create may open it with the PWA's start URL or empty), then closes
+ * the stale window. The create runs before the remove so a failed create
+ * never loses the original window.
+ *
+ * Note: windows.create only accepts type 'normal' | 'popup' | 'panel' — the
+ * 'app' type is read-only (reported by getAll) and cannot be created, so
+ * 'popup' (the closest app-like creatable type) is used here.
+ */
+async function recreateAppWindow(winId, url) {
+  try {
+    const newWin = await chrome.windows.create({ type: 'popup', url, focused: true });
+    const newTab = newWin?.tabs?.find((t) => t.active) || newWin?.tabs?.[0];
+    if (newTab?.id) {
+      await chrome.tabs.update(newTab.id, { url });
+    }
+    await chrome.windows.remove(winId);
+    console.log('[monev] app window recreated', {
+      newWindowId: newWin?.id,
+      newType: newWin?.type,
+      newWidth: newWin?.width,
+      newHeight: newWin?.height
+    });
+    return true;
+  } catch (err) {
+    console.log('[monev] app window recreate failed:', err?.message);
+    return false;
+  }
+}
+
+async function isWindowFocused(winId) {
+  try {
+    const win = await chrome.windows.get(winId);
+    return Boolean(win.focused);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Direct focus, then a minimize/restore cycle, then a Dock attention bounce.
+ * Returns true as soon as the window reports focused.
+ */
+async function raiseWindow(winId) {
+  // macOS app activation after a notification click can lag; give it time
+  // before each verification so we don't escalate (or recreate) too eagerly.
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 250));
+
+  try {
+    await chrome.windows.update(winId, { focused: true });
+  } catch {
+    // Ignore and verify below
+  }
+  await settle();
+  if (await isWindowFocused(winId)) return true;
+
+  try {
+    await chrome.windows.update(winId, { state: 'minimized' });
+    await settle();
+    await chrome.windows.update(winId, { state: 'normal', focused: true });
+    await settle();
+  } catch {
+    // Ignore and verify below
+  }
+  if (await isWindowFocused(winId)) return true;
+
+  try {
+    await chrome.windows.update(winId, { drawAttention: true });
+  } catch {
+    // Ignore
+  }
+  return false;
 }
 
 async function showSystemReminderNotification() {
@@ -174,6 +347,224 @@ async function showSystemReminderNotification() {
       }
     );
   });
+}
+
+// ---------------------------------------------------------------------------
+// PWA-attributed reminder notification
+//
+// chrome.notifications (posted by the service worker) always belongs to the
+// browser app, so on macOS clicking it activates "Brave Browser.app" and
+// focuses a normal browser window — even while a MagangHub PWA window is open.
+// Posting the reminder as a Web Notification from inside the PWA tab instead
+// keeps the click handling in the PWA context: its onclick handler navigates
+// the PWA in-place to Riwayat and asks the service worker to bring the window
+// forward. Raising an app window via chrome.windows does not work reliably on
+// macOS (the window lives under the PWA app shim's identity), so the service
+// worker recreates the window — a replacement window always opens in front.
+// ---------------------------------------------------------------------------
+
+let cachedReminderIconDataUrl = null;
+
+/**
+ * icon-48.png as a data URL so the Web Notification icon always resolves from
+ * the page context (memoized; the SW re-computes it after restarts).
+ */
+async function getReminderIconDataUrl() {
+  if (cachedReminderIconDataUrl) return cachedReminderIconDataUrl;
+
+  const fallbackUrl = chrome.runtime.getURL('icons/icon-48.png');
+  try {
+    const response = await fetch(fallbackUrl);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    cachedReminderIconDataUrl = `data:image/png;base64,${btoa(binary)}`;
+    return cachedReminderIconDataUrl;
+  } catch {
+    return fallbackUrl;
+  }
+}
+
+/**
+ * Injected into the PWA tab (isolated world): ensures the MagangHub origin has
+ * notification permission, then posts the reminder as a Web Notification owned
+ * by the PWA window. Resolves { ok, reason } so the service worker can fall
+ * back to chrome.notifications when the PWA path is unavailable.
+ */
+function pwaReminderNotification(opts) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof Notification === 'undefined') {
+        resolve({ ok: false, reason: 'unsupported' });
+        return;
+      }
+
+      const show = () => {
+        const notif = new Notification(opts.title, {
+          body: opts.message,
+          icon: opts.iconUrl,
+          tag: 'monev-presensi-reminder'
+        });
+
+        notif.onclick = () => {
+          // User activation from the notification click: raise this window.
+          try {
+            window.focus();
+          } catch {
+            // Ignore if the window cannot be raised
+          }
+
+          // Ask the service worker to raise this window (macOS often needs the
+          // extra windows.update attempts) and clear the pending badge.
+          try {
+            chrome.runtime
+              .sendMessage({ type: 'PWA_NOTIFICATION_CLICKED' })
+              .catch(() => {});
+          } catch {
+            // Ignore messaging errors (SW may be restarting)
+          }
+
+          // Navigate in-place inside the PWA unless Riwayat is already shown.
+          const targetPath = new URL(opts.riwayatUrl).pathname;
+          if (!window.location.pathname.startsWith(targetPath)) {
+            window.location.assign(opts.riwayatUrl);
+          }
+        };
+
+        // onshow confirms the notification actually rendered. If the OS
+        // suppresses it (e.g., per-app notification settings on macOS),
+        // report not-shown so the service worker falls back to
+        // chrome.notifications instead of silently delivering nothing.
+        let shown = false;
+        notif.onshow = () => {
+          shown = true;
+        };
+        setTimeout(() => {
+          resolve({ ok: shown, reason: shown ? null : 'not-shown' });
+        }, 1500);
+      };
+
+      if (Notification.permission === 'granted') {
+        show();
+        return;
+      }
+      if (Notification.permission === 'denied') {
+        resolve({ ok: false, reason: 'denied' });
+        return;
+      }
+
+      // Permission not decided yet: ask once (raced against a short timeout so
+      // the reminder still fires when the prompt is ignored).
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve({ ok: false, reason: 'permission-pending' });
+        }
+      }, 8000);
+
+      Notification.requestPermission()
+        .then((perm) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (perm === 'granted') {
+            show();
+          } else {
+            resolve({ ok: false, reason: perm || 'default' });
+          }
+        })
+        .catch(() => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve({ ok: false, reason: 'permission-prompt-failed' });
+        });
+    } catch (err) {
+      resolve({ ok: false, reason: err?.message || 'error' });
+    }
+  });
+}
+
+/**
+ * Injected into any MagangHub tab: silently pre-requests Web Notification
+ * permission so the first scheduled reminder can use the PWA-attributed path.
+ */
+function pwaRequestNotificationPermission() {
+  if (typeof Notification === 'undefined') return 'unsupported';
+  if (Notification.permission === 'granted') return 'granted';
+  if (Notification.permission === 'denied') return 'denied';
+  return Notification.requestPermission().catch(() => 'default');
+}
+
+/**
+ * Attempts to deliver the OS reminder from the open MagangHub PWA window.
+ * Returns the injected script's outcome { ok, reason } so the service worker
+ * can log it and fall back to chrome.notifications when unavailable.
+ */
+async function showPwaAttributedNotification(tabId) {
+  try {
+    const iconUrl = await getReminderIconDataUrl();
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: pwaReminderNotification,
+      args: [
+        {
+          title: 'Pengingat Presensi Monev MagangHub',
+          message:
+            'Waktunya cek presensi & isi laporan harian. Klik untuk membuka halaman Riwayat.',
+          iconUrl,
+          riwayatUrl: REMINDER_URL
+        }
+      ]
+    });
+    const outcome = results?.[0]?.result || { ok: false, reason: 'no-result' };
+    console.log('[monev] PWA notification outcome:', outcome);
+    return outcome;
+  } catch (err) {
+    console.log('[monev] PWA notification inject failed:', err?.message);
+    return { ok: false, reason: err?.message || 'inject-failed' };
+  }
+}
+
+/**
+ * Best-effort: when the user saves reminder settings, request Web Notification
+ * permission on an open MagangHub tab so the PWA-attributed path works from
+ * the very first alarm. Fire-and-forget.
+ */
+function prewarmPwaNotificationPermission(settings) {
+  if (!settings?.reminderEnabled) return;
+  const channel = settings.reminderChannel || 'both';
+  if (channel !== 'system' && channel !== 'both') return;
+
+  (async () => {
+    try {
+      let tabId = null;
+      const appTarget = await findMagangHubAppWindow();
+      if (appTarget) {
+        tabId = appTarget.tab.id;
+      } else {
+        const windows = await chrome.windows.getAll({ populate: true });
+        for (const win of windows) {
+          const tab = win.tabs?.find((t) => MAGANGHUB_HOST_RE.test(t.url || ''));
+          if (tab?.id) {
+            tabId = tab.id;
+            break;
+          }
+        }
+      }
+      if (!tabId) return;
+
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        func: pwaRequestNotificationPermission
+      });
+    } catch {
+      // Best-effort only
+    }
+  })();
 }
 
 async function showFloatingReminderToast({ openTabOnRestrictedFallback = true } = {}) {
@@ -260,13 +651,51 @@ async function triggerPresensiReminder(settings, { isTest = false } = {}) {
 
   let tabResult = null;
   let systemSent = false;
+  let systemDeliveredViaPwa = false;
+
+  const wantsSystemNotification = channel === 'system' || channel === 'both';
+  if (wantsSystemNotification) {
+    // Preferred path: post the OS reminder from inside the MagangHub PWA window
+    // so the click is attributed to the PWA app (macOS) instead of spawning a
+    // plain browser tab. Falls back to chrome.notifications below.
+    const appTarget = await findMagangHubAppWindow();
+    let pwaOutcome = null;
+    if (appTarget) {
+      if (appTarget.window.state === 'minimized') {
+        try {
+          await chrome.windows.update(appTarget.window.id, { state: 'normal' });
+        } catch {
+          // Continue even if the window cannot be restored
+        }
+      }
+      pwaOutcome = await showPwaAttributedNotification(appTarget.tab.id);
+    }
+    systemDeliveredViaPwa = Boolean(pwaOutcome?.ok);
+    console.log('[monev] reminder trigger', {
+      channel,
+      appWindow: appTarget
+        ? {
+            id: appTarget.window.id,
+            type: appTarget.window.type,
+            state: appTarget.window.state,
+            focused: appTarget.window.focused,
+            tabUrl: appTarget.tab.url
+          }
+        : null,
+      pwaOutcome
+    });
+  }
 
   if (channel === 'system') {
     await setReminderBadge();
-    await showSystemReminderNotification();
+    if (!systemDeliveredViaPwa) {
+      await showSystemReminderNotification();
+    }
     systemSent = true;
   } else if (channel === 'both') {
-    await showSystemReminderNotification();
+    if (!systemDeliveredViaPwa) {
+      await showSystemReminderNotification();
+    }
     systemSent = true;
     tabResult = await showFloatingReminderToast({
       openTabOnRestrictedFallback: false
@@ -283,7 +712,8 @@ async function triggerPresensiReminder(settings, { isTest = false } = {}) {
   return {
     channel,
     delivered: tabResult?.delivered || (systemSent ? 'system' : ''),
-    systemSent
+    systemSent,
+    pwaDelivered: systemDeliveredViaPwa
   };
 }
 
@@ -338,12 +768,47 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
 chrome.notifications.onClicked.addListener(async (notificationId) => {
   if (!notificationId?.startsWith(REMINDER_NOTIFICATION_ID)) return;
+  console.log('[monev] chrome notification clicked → opening Riwayat');
   await openOrFocusRiwayatTab(null);
   try {
     await chrome.notifications.clear(notificationId);
   } catch {
     // Ignore if already dismissed by OS
   }
+});
+
+// Auto pre-warm: ask for Web Notification permission the first time a MagangHub
+// tab loads (while reminders are enabled) so the PWA-attributed reminder path
+// is available without the user having to save settings first.
+const permissionAskedTabs = new Set();
+
+async function ensureSiteNotificationPermission(tab) {
+  if (!tab?.id || permissionAskedTabs.has(tab.id)) return;
+  if (!MAGANGHUB_HOST_RE.test(tab.url || '')) return;
+  permissionAskedTabs.add(tab.id);
+
+  try {
+    const settings = await getSettings();
+    if (!settings.reminderEnabled) return; // Don't prompt before reminder setup
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: pwaRequestNotificationPermission
+    });
+  } catch {
+    // Best-effort only
+  }
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  ensureSiteNotificationPermission(tab);
+});
+
+chrome.tabs.onCreated.addListener((tab) => {
+  ensureSiteNotificationPermission(tab);
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  permissionAskedTabs.delete(tabId);
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
@@ -492,6 +957,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const reminderSchedule = await syncReminderAlarm(saved, {
             allowTodayIfFuture: true
           });
+          prewarmPwaNotificationPermission(saved);
           sendResponse({ ok: true, settings: saved, reminderSchedule });
           break;
         }
@@ -528,6 +994,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
+        case 'PWA_NOTIFICATION_CLICKED': {
+          const winId = sender?.tab?.windowId;
+          console.log('[monev] PWA notification clicked, windowId =', winId);
+          if (winId != null) {
+            await raiseOrRecreateAppWindow(winId);
+          }
+          await clearReminderBadge();
+          sendResponse({ ok: true });
+          break;
+        }
+
         case 'TOGGLE_FLOATING_PANEL': {
           const tabId = sender?.tab?.id;
           if (!tabId) {
@@ -550,7 +1027,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             ok: true,
             channel: outcome?.channel || merged.reminderChannel || 'both',
             delivered: outcome?.delivered || '',
-            systemSent: Boolean(outcome?.systemSent)
+            systemSent: Boolean(outcome?.systemSent),
+            pwaDelivered: Boolean(outcome?.pwaDelivered)
           });
           break;
         }

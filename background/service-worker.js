@@ -77,21 +77,68 @@ async function setReminderBadge() {
   await saveReminderState({ pendingBadge: true });
 }
 
-async function openOrFocusRiwayatTab() {
-  const existingTabs = await chrome.tabs.query({
-    url: 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat*'
-  });
-
-  if (existingTabs.length > 0 && existingTabs[0].id) {
-    const targetTab = existingTabs[0];
+async function openOrFocusRiwayatTab(senderTab = null) {
+  // If triggered from inside a PWA ('app'/'popup') window, navigate right inside that PWA window.
+  // (On macOS, clicking a Brave OS notification or a button inside Brave Browser cannot switch
+  // OS foreground focus to a separate PWA app shim, so those should always open/focus inside Brave.)
+  if (senderTab?.id) {
     try {
-      await chrome.windows.update(targetTab.windowId, { focused: true });
+      const senderWin = await chrome.windows.get(senderTab.windowId);
+      if (
+        senderWin &&
+        senderWin.type !== 'normal' &&
+        /^https:\/\/([a-z0-9-]+\.)?maganghub\.kemnaker\.go\.id(\/|$)/i.test(senderTab.url || '')
+      ) {
+        const alreadyOnRiwayat = (senderTab.url || '').startsWith(REMINDER_URL);
+        await chrome.tabs.update(
+          senderTab.id,
+          alreadyOnRiwayat ? { active: true } : { url: REMINDER_URL, active: true }
+        );
+        await clearReminderBadge();
+        return;
+      }
+    } catch {
+      // Fall through to normal browser tab handling
+    }
+  }
+
+  // Find an existing Riwayat tab inside a normal browser window (avoiding hidden PWA shims)
+  const normalWindows = await chrome.windows.getAll({
+    populate: true,
+    windowTypes: ['normal']
+  });
+  let existingNormalTab = null;
+  for (const win of normalWindows) {
+    const match = win.tabs?.find((t) => (t.url || '').startsWith(REMINDER_URL));
+    if (match) {
+      existingNormalTab = match;
+      break;
+    }
+  }
+
+  if (existingNormalTab?.id) {
+    try {
+      await chrome.windows.update(existingNormalTab.windowId, { focused: true });
     } catch {
       // Ignore if window cannot be focused
     }
-    await chrome.tabs.update(targetTab.id, { active: true });
+    await chrome.tabs.update(existingNormalTab.id, { active: true });
   } else {
-    await chrome.tabs.create({ url: REMINDER_URL, active: true });
+    const targetWindow = normalWindows.find((w) => w.focused) || normalWindows[0];
+    if (targetWindow?.id) {
+      try {
+        await chrome.windows.update(targetWindow.id, { focused: true });
+      } catch {
+        // Ignore if window cannot be focused
+      }
+      await chrome.tabs.create({
+        windowId: targetWindow.id,
+        url: REMINDER_URL,
+        active: true
+      });
+    } else {
+      await chrome.tabs.create({ url: REMINDER_URL, active: true });
+    }
   }
 
   await clearReminderBadge();
@@ -291,8 +338,12 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
 chrome.notifications.onClicked.addListener(async (notificationId) => {
   if (!notificationId?.startsWith(REMINDER_NOTIFICATION_ID)) return;
-  await chrome.notifications.clear(notificationId);
-  await openOrFocusRiwayatTab();
+  await openOrFocusRiwayatTab(null);
+  try {
+    await chrome.notifications.clear(notificationId);
+  } catch {
+    // Ignore if already dismissed by OS
+  }
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
@@ -466,7 +517,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'OPEN_RIWAYAT_TAB': {
-          await openOrFocusRiwayatTab();
+          await openOrFocusRiwayatTab(sender?.tab || null);
           sendResponse({ ok: true });
           break;
         }

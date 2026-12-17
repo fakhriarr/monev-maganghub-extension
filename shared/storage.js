@@ -27,7 +27,8 @@ export const DEFAULT_SETTINGS = {
   minChars: 115,
   reminderEnabled: false,
   reminderTime: '16:30', // HH:MM (24-hour)
-  reminderDays: 'weekdays' // 'weekdays' | 'daily'
+  reminderDays: 'weekdays', // 'weekdays' | 'daily'
+  reminderChannel: 'both' // 'both' | 'tab' | 'system'
 };
 
 export async function getSettings() {

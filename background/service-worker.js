@@ -15,6 +15,7 @@ import {
 import { generateMonevReport, testAIConnection } from '../shared/generator.js';
 
 const REMINDER_ALARM_NAME = 'monev-presensi-reminder';
+const REMINDER_NOTIFICATION_ID = 'monev-presensi-notif';
 const REMINDER_URL = 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat';
 
 function parseTimeHHMM(timeStr) {
@@ -96,13 +97,45 @@ async function openOrFocusRiwayatTab() {
   await clearReminderBadge();
 }
 
-async function showFloatingReminderToast() {
+async function showSystemReminderNotification() {
+  const permissionLevel = await new Promise((resolve) => {
+    chrome.notifications.getPermissionLevel((level) => resolve(level || 'granted'));
+  });
+
+  if (permissionLevel === 'denied') {
+    throw new Error(
+      'Izin notifikasi ekstensi sedang diblokir di Brave. Aktifkan notifikasi Brave terlebih dahulu.'
+    );
+  }
+
+  const notifId = `${REMINDER_NOTIFICATION_ID}-${Date.now()}`;
+  return new Promise((resolve, reject) => {
+    chrome.notifications.create(
+      notifId,
+      {
+        type: 'basic',
+        iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
+        title: 'Pengingat Presensi Monev MagangHub',
+        message: 'Waktunya cek presensi & isi laporan harian. Klik untuk membuka halaman Riwayat.'
+      },
+      (createdId) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+          return;
+        }
+        resolve(createdId || notifId);
+      }
+    );
+  });
+}
+
+async function showFloatingReminderToast({ openTabOnRestrictedFallback = true } = {}) {
   await setReminderBadge();
 
   try {
     const windows = await chrome.windows.getAll({
       populate: true,
-      windowTypes: ['normal']
+      windowTypes: ['normal', 'app']
     });
     const targetWindow = windows.find((w) => w.focused) || windows[0];
     const activeTab = targetWindow?.tabs?.find((t) => t.active);
@@ -115,17 +148,15 @@ async function showFloatingReminderToast() {
       return { delivered: 'in-tab' };
     }
   } catch {
-    // Active tab is restricted or host permission was not granted — fall through to fallback window
+    // Active tab is restricted or host permission was not granted
   }
 
-  // Fallback: open compact standalone window with reminder banner at top
-  await chrome.windows.create({
-    url: chrome.runtime.getURL('popup/popup.html?standalone=1'),
-    type: 'popup',
-    width: 416,
-    height: 540
-  });
-  return { delivered: 'fallback-window' };
+  if (openTabOnRestrictedFallback) {
+    await openOrFocusRiwayatTab();
+    return { delivered: 'fallback-tab' };
+  }
+
+  return { delivered: 'skipped-restricted' };
 }
 
 async function syncReminderAlarm(settings, { allowTodayIfFuture = false } = {}) {
@@ -160,30 +191,53 @@ async function syncReminderAlarm(settings, { allowTodayIfFuture = false } = {}) 
 }
 
 async function triggerPresensiReminder(settings, { isTest = false } = {}) {
+  const channel = settings.reminderChannel || 'both';
+
   if (!isTest) {
-    if (!settings.reminderEnabled) return { delivered: 'disabled' };
+    if (!settings.reminderEnabled) return { channel, delivered: 'disabled' };
     const now = new Date();
     if (!isValidReminderDay(now, settings.reminderDays)) {
       await syncReminderAlarm(settings);
-      return { delivered: 'skipped-day' };
+      return { channel, delivered: 'skipped-day' };
     }
 
     const today = getTodayISO();
     const state = await getReminderState();
     if (state.lastTriggeredDate === today) {
       await syncReminderAlarm(settings);
-      return { delivered: 'already-triggered' };
+      return { channel, delivered: 'already-triggered' };
     }
 
     await saveReminderState({ lastTriggeredDate: today });
   }
 
-  const outcome = await showFloatingReminderToast();
+  let tabResult = null;
+  let systemSent = false;
+
+  if (channel === 'system') {
+    await setReminderBadge();
+    await showSystemReminderNotification();
+    systemSent = true;
+  } else if (channel === 'both') {
+    await showSystemReminderNotification();
+    systemSent = true;
+    tabResult = await showFloatingReminderToast({
+      openTabOnRestrictedFallback: false
+    });
+  } else {
+    tabResult = await showFloatingReminderToast({
+      openTabOnRestrictedFallback: true
+    });
+  }
 
   if (!isTest) {
     await syncReminderAlarm(settings);
   }
-  return outcome;
+  return {
+    channel,
+    delivered: tabResult?.delivered || (systemSent ? 'system' : ''),
+    systemSent
+  };
 }
 
 async function checkMissedReminderOnStartup() {
@@ -233,6 +287,12 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm?.name !== REMINDER_ALARM_NAME) return;
   const settings = await getSettings();
   await triggerPresensiReminder(settings);
+});
+
+chrome.notifications.onClicked.addListener(async (notificationId) => {
+  if (!notificationId?.startsWith(REMINDER_NOTIFICATION_ID)) return;
+  await chrome.notifications.clear(notificationId);
+  await openOrFocusRiwayatTab();
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
@@ -417,6 +477,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
+        case 'TOGGLE_FLOATING_PANEL': {
+          const tabId = sender?.tab?.id;
+          if (!tabId) {
+            throw new Error('Tab aktif tidak ditemukan.');
+          }
+          await chrome.scripting.executeScript({
+            target: { tabId },
+            files: ['content/floating-panel.js']
+          });
+          sendResponse({ ok: true });
+          break;
+        }
+
         case 'TEST_REMINDER': {
           const merged = message.settings
             ? { ...(await getSettings()), ...message.settings }
@@ -424,7 +497,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const outcome = await triggerPresensiReminder(merged, { isTest: true });
           sendResponse({
             ok: true,
-            delivered: outcome?.delivered || ''
+            channel: outcome?.channel || merged.reminderChannel || 'both',
+            delivered: outcome?.delivered || '',
+            systemSent: Boolean(outcome?.systemSent)
           });
           break;
         }

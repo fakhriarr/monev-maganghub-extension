@@ -264,7 +264,14 @@
     closeToast();
   });
 
-  btnClose.addEventListener('click', closeToast);
+  btnClose.addEventListener('click', async () => {
+    try {
+      await chrome.runtime.sendMessage({ type: 'DISMISS_REMINDER_BADGE' });
+    } catch {
+      // Ignore messaging errors
+    }
+    closeToast();
+  });
   window.addEventListener('keydown', onKeyDown);
 
   requestAnimationFrame(() => {

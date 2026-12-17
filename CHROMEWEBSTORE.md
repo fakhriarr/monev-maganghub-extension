@@ -60,6 +60,7 @@ Indonesian
 |------------|------|---------------|
 | `activeTab` | permissions | Displays the rounded floating assistant panel on the currently active tab only when the user clicks the extension toolbar icon, without requiring broad all-sites host permissions. |
 | `alarms` | permissions | Schedules the optional daily attendance reminder (disabled by default) at the user's chosen time so it continues working reliably when the service worker is idle. |
+| `notifications` | permissions | Displays an optional OS system notification when the user enables the attendance reminder with System or Both mode; clicking it opens the MagangHub attendance history page. |
 | `storage` | permissions | Stores the user's scanned/manual curriculum topics, daily report history (to avoid repetitive phrasing), and preferred generator settings locally in the browser. |
 | `tabs` | permissions | Checks whether the active tab is a MagangHub page so the popup can show form readiness status and send fill/scan actions to the active tab. |
 | `scripting` | permissions | Injects the form-filling and curriculum-scanning helper into already-open MagangHub tabs when the user clicks Scan or Generate from the popup without requiring a manual page reload. |

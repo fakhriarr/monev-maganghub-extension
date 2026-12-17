@@ -70,11 +70,9 @@ const setReminderEnabled = document.getElementById('set-reminder-enabled');
 const reminderFields = document.getElementById('reminder-fields');
 const setReminderTime = document.getElementById('set-reminder-time');
 const setReminderDays = document.getElementById('set-reminder-days');
+const setReminderChannel = document.getElementById('set-reminder-channel');
 const reminderNextInfo = document.getElementById('reminder-next-info');
 const btnTestReminder = document.getElementById('btn-test-reminder');
-const reminderAlertBar = document.getElementById('reminder-alert-bar');
-const btnOpenRiwayat = document.getElementById('btn-open-riwayat');
-const btnDismissReminder = document.getElementById('btn-dismiss-reminder');
 const btnSaveSettings = document.getElementById('btn-save-settings');
 const btnTestAi = document.getElementById('btn-test-ai');
 const settingsStatus = document.getElementById('settings-status');
@@ -256,6 +254,7 @@ function populateSettingsForm(settings) {
   setReminderEnabled.checked = Boolean(settings.reminderEnabled);
   setReminderTime.value = settings.reminderTime || '16:30';
   setReminderDays.value = settings.reminderDays || 'weekdays';
+  setReminderChannel.value = settings.reminderChannel || 'both';
   syncSettingsVisibility();
 }
 
@@ -298,27 +297,20 @@ function formatNextReminderTime(timestamp) {
 }
 
 async function refreshReminderStatus() {
+  if (!setReminderEnabled.checked) {
+    reminderNextInfo.textContent = 'Pengingat presensi sedang nonaktif.';
+    return;
+  }
   try {
     const res = await chrome.runtime.sendMessage({ type: 'GET_REMINDER_STATUS' });
-    if (res?.ok) {
-      if (reminderAlertBar) {
-        reminderAlertBar.hidden = !res.pendingBadge;
-      }
-      if (!setReminderEnabled.checked) {
-        reminderNextInfo.textContent = 'Pengingat presensi sedang nonaktif.';
-      } else if (res.enabled && res.nextAt) {
-        reminderNextInfo.textContent = formatNextReminderTime(res.nextAt);
-      } else {
-        reminderNextInfo.textContent = 'Klik Simpan Pengaturan untuk mengaktifkan jadwal.';
-      }
+    if (res?.ok && res.enabled && res.nextAt) {
+      reminderNextInfo.textContent = formatNextReminderTime(res.nextAt);
       return;
     }
   } catch {
     // Fallback text below
   }
-  reminderNextInfo.textContent = setReminderEnabled.checked
-    ? 'Klik Simpan Pengaturan untuk mengaktifkan jadwal.'
-    : 'Pengingat presensi sedang nonaktif.';
+  reminderNextInfo.textContent = 'Klik Simpan Pengaturan untuk mengaktifkan jadwal.';
 }
 
 async function sendMessageToTab(tabId, message) {
@@ -649,9 +641,11 @@ setReminderDays.addEventListener('change', () => {
 
 btnTestReminder.addEventListener('click', async () => {
   const payload = collectSettingsFromUI();
+  const needsTabPermission =
+    payload.reminderChannel === 'tab' || payload.reminderChannel === 'both';
 
   // Request optional host permission synchronously as first step of click gesture
-  if (!hasAllSitesPermission) {
+  if (needsTabPermission && !hasAllSitesPermission) {
     try {
       hasAllSitesPermission = await chrome.permissions.request({
         origins: ALL_SITES_ORIGINS
@@ -669,10 +663,21 @@ btnTestReminder.addEventListener('click', async () => {
     });
     if (res?.ok) {
       await refreshReminderStatus();
-      const actionLabel =
-        res.delivered === 'in-tab'
-          ? 'Popup pengingat ditampilkan di tab aktif!'
-          : 'Popup pengingat dibuka lewat jendela fallback (tab aktif adalah halaman internal atau izin belum diberikan).';
+      let actionLabel = 'Pengingat presensi telah dijalankan!';
+      if (res.channel === 'both') {
+        actionLabel =
+          res.delivered === 'in-tab'
+            ? 'Popup tab & notifikasi sistem berhasil dikirim!'
+            : 'Notifikasi sistem dikirim! (Tab aktif halaman internal sehingga popup tab dilewati.)';
+      } else if (res.channel === 'system') {
+        actionLabel =
+          'Notifikasi sistem dikirim! Pastikan izin notifikasi Brave aktif di System Settings → Notifications.';
+      } else {
+        actionLabel =
+          res.delivered === 'in-tab'
+            ? 'Popup pengingat ditampilkan di tab aktif!'
+            : 'Halaman Riwayat Monev dibuka langsung (tab aktif adalah halaman internal atau izin tab belum diberikan).';
+      }
       showBanner(settingsStatus, actionLabel, 'ok');
     } else {
       throw new Error(res?.error || 'Gagal menjalankan tes pengingat.');
@@ -711,22 +716,26 @@ function collectSettingsFromUI() {
     tone: setTone.value,
     reminderEnabled: setReminderEnabled.checked,
     reminderTime: setReminderTime.value || '16:30',
-    reminderDays: setReminderDays.value || 'weekdays'
+    reminderDays: setReminderDays.value || 'weekdays',
+    reminderChannel: setReminderChannel.value || 'both'
   };
 }
 
 btnSaveSettings.addEventListener('click', async () => {
   const payload = collectSettingsFromUI();
+  const needsTabPermission =
+    payload.reminderEnabled &&
+    (payload.reminderChannel === 'tab' || payload.reminderChannel === 'both');
 
   // Request optional host permission synchronously as first step of click gesture
   let permNotice = '';
-  if (payload.reminderEnabled && !hasAllSitesPermission) {
+  if (needsTabPermission && !hasAllSitesPermission) {
     try {
       hasAllSitesPermission = await chrome.permissions.request({
         origins: ALL_SITES_ORIGINS
       });
       if (!hasAllSitesPermission) {
-        permNotice = ' (Izin tab ditolak: pengingat akan memakai jendela popup fallback.)';
+        permNotice = ' (Izin tab ditolak: popup di tab non-MagangHub tidak bisa tampil.)';
       }
     } catch {
       // Ignore if permission request cannot be shown
@@ -778,16 +787,6 @@ btnTestAi.addEventListener('click', async () => {
   }
 });
 
-btnOpenRiwayat?.addEventListener('click', async () => {
-  await chrome.runtime.sendMessage({ type: 'OPEN_RIWAYAT_TAB' });
-  if (reminderAlertBar) reminderAlertBar.hidden = true;
-});
-
-btnDismissReminder?.addEventListener('click', async () => {
-  await chrome.runtime.sendMessage({ type: 'DISMISS_REMINDER_BADGE' });
-  if (reminderAlertBar) reminderAlertBar.hidden = true;
-});
-
 const urlParams = new URLSearchParams(window.location.search);
 const isFloatingMode = urlParams.get('floating') === '1';
 const isStandaloneMode = urlParams.get('standalone') === '1';
@@ -802,7 +801,6 @@ function setupFloatingBridge() {
 
   const headerEl = document.querySelector('.app-header');
   const tabsEl = document.querySelector('.tabs');
-  const alertEl = document.getElementById('reminder-alert-bar');
   const mainEl = document.querySelector('.content');
 
   let lastPostedHeight = 0;
@@ -810,7 +808,6 @@ function setupFloatingBridge() {
     const measured =
       (headerEl?.offsetHeight || 0) +
       (tabsEl?.offsetHeight || 0) +
-      (alertEl && !alertEl.hidden ? alertEl.offsetHeight : 0) +
       (mainEl?.offsetHeight || 0);
     if (measured > 0 && Math.abs(measured - lastPostedHeight) >= 2) {
       lastPostedHeight = measured;
@@ -827,7 +824,6 @@ function setupFloatingBridge() {
   if (mainEl) ro.observe(mainEl);
   if (headerEl) ro.observe(headerEl);
   if (tabsEl) ro.observe(tabsEl);
-  if (alertEl) ro.observe(alertEl);
 
   window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {

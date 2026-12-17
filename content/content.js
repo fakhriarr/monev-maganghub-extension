@@ -46,6 +46,7 @@
 
   let toolbarHost = null;
   let scanPillHost = null;
+  let pwaLauncherHost = null;
   let variationCounter = 0;
   let observerTimer = null;
   let cachedState = null;
@@ -818,6 +819,7 @@
           </div>
           <div class="header-right">
             <span class="badge" id="mode-badge">Memuat...</span>
+            <button type="button" class="btn-toggle" id="btn-open-panel" title="Buka Panel Pengaturan & Kurikulum">Panel</button>
             <button type="button" class="btn-toggle" id="btn-toggle" aria-expanded="true">Sembunyikan ▴</button>
           </div>
         </div>
@@ -874,6 +876,16 @@
       const anchor = fields.uraian.parentElement || fields.uraian;
       anchor.parentElement.insertBefore(toolbarHost, anchor);
     }
+
+    // Wire floating panel launcher button in toolbar header
+    const btnOpenPanel = shadow.getElementById('btn-open-panel');
+    btnOpenPanel?.addEventListener('click', async () => {
+      try {
+        await chrome.runtime.sendMessage({ type: 'TOGGLE_FLOATING_PANEL' });
+      } catch {
+        // Ignore if service worker is temporarily unavailable
+      }
+    });
 
     // Wire collapse/expand toggle
     const btnToggle = shadow.getElementById('btn-toggle');
@@ -981,8 +993,10 @@
 
     scanPillHost = document.createElement('div');
     scanPillHost.id = 'monev-curriculum-scan-pill';
-    scanPillHost.style.cssText =
-      'position:fixed; bottom:20px; right:20px; z-index:2147483640;';
+    const isPwa = isPwaStandaloneMode();
+    scanPillHost.style.cssText = isPwa
+      ? 'position:fixed; bottom:78px; right:74px; z-index:2147483640;'
+      : 'position:fixed; bottom:20px; right:20px; z-index:2147483640;';
 
     const shadow = scanPillHost.attachShadow({ mode: 'open' });
     shadow.innerHTML = `
@@ -1052,7 +1066,97 @@
     });
   }
 
+  function isPwaStandaloneMode() {
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.matchMedia('(display-mode: minimal-ui)').matches
+    );
+  }
+
+  /**
+   * In installed PWA windows (where browser toolbar pinning is unavailable),
+   * show a compact floating launcher button above the bottom nav to toggle the main panel.
+   */
+  function maybeMountPwaLauncher() {
+    if (!isPwaStandaloneMode()) return;
+    if (pwaLauncherHost && document.contains(pwaLauncherHost)) return;
+
+    pwaLauncherHost = document.createElement('div');
+    pwaLauncherHost.id = 'monev-pwa-panel-launcher';
+    pwaLauncherHost.style.cssText =
+      'position:fixed; bottom:78px; right:18px; z-index:2147483641;';
+
+    const shadow = pwaLauncherHost.attachShadow({ mode: 'open' });
+    const logoUrl = chrome.runtime.getURL('icons/icon-48.png');
+    shadow.innerHTML = `
+      <style>
+        :host {
+          all: initial;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        .fab {
+          appearance: none;
+          width: 44px;
+          height: 44px;
+          padding: 0;
+          border-radius: 13px;
+          border: 1px solid rgba(15, 23, 42, 0.1);
+          background: #ffffff;
+          box-shadow:
+            0 10px 24px rgba(15, 23, 42, 0.18),
+            0 2px 6px rgba(15, 23, 42, 0.08);
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          transition: transform 0.14s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+        }
+        .fab:hover {
+          transform: translateY(-1px);
+          border-color: #93c5fd;
+          box-shadow:
+            0 14px 28px rgba(15, 23, 42, 0.22),
+            0 4px 10px rgba(29, 78, 216, 0.14);
+        }
+        .fab:active {
+          transform: scale(0.96);
+        }
+        .fab:focus-visible {
+          outline: 2px solid #1d4ed8;
+          outline-offset: 2px;
+        }
+        .fab img {
+          width: 26px;
+          height: 26px;
+          border-radius: 7px;
+          display: block;
+          pointer-events: none;
+        }
+      </style>
+      <button
+        type="button"
+        class="fab"
+        id="pwa-fab"
+        aria-label="Buka Panel Monev MagangHub Generator"
+        title="Buka Monev MagangHub Generator"
+      >
+        <img src="${logoUrl}" alt="" width="26" height="26" />
+      </button>
+    `;
+
+    document.body.appendChild(pwaLauncherHost);
+
+    shadow.getElementById('pwa-fab').addEventListener('click', async () => {
+      try {
+        await chrome.runtime.sendMessage({ type: 'TOGGLE_FLOATING_PANEL' });
+      } catch {
+        // Ignore if service worker is restarting
+      }
+    });
+  }
+
   function scanAndMount() {
+    maybeMountPwaLauncher();
     const fields = findMonevFields();
     if (fields) {
       injectFormToolbar(fields);

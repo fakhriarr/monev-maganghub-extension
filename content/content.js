@@ -3,8 +3,43 @@
 // and scans curriculum data directly from MagangHub pages.
 
 (() => {
-  if (window.__monevMagangHubInjected) return;
-  window.__monevMagangHubInjected = true;
+  const root = document.documentElement;
+  const previousInstance = root.dataset.monevContentInstance;
+  if (previousInstance && window.__monevMagangHubInjected === previousInstance) return;
+
+  const reloadMessage = 'Ekstensi dimuat ulang.';
+  const previousToolbar = document.getElementById('monev-maganghub-toolbar-host');
+  const previousActions = document.querySelectorAll('[data-monev-field-actions]');
+  const previousPill = document.getElementById('monev-curriculum-scan-pill');
+  const previousLauncher = document.getElementById('monev-pwa-panel-launcher');
+
+  // Older versions have no ownership marker and their observers cannot be stopped
+  // safely from a new context. Ask for one page refresh without changing the form.
+  if (!previousInstance && (previousToolbar || previousActions.length || previousPill || previousLauncher)) {
+    for (const host of [previousToolbar, ...previousActions]) {
+      const status = host?.shadowRoot?.querySelector('#status-line, .status');
+      if (status) {
+        status.textContent = reloadMessage;
+        status.classList.add('error');
+      }
+    }
+    return;
+  }
+
+  let restoredNote = previousToolbar?.shadowRoot?.getElementById('note-input')?.value || '';
+  let restoredTopicId = previousToolbar?.shadowRoot?.getElementById('topic-select')?.value || '';
+  const instanceId = crypto.randomUUID();
+  root.dataset.monevContentInstance = instanceId;
+  window.__monevMagangHubInjected = instanceId;
+
+  for (const host of [previousToolbar, ...previousActions, previousPill, previousLauncher]) {
+    host?.remove();
+  }
+  document.getElementById('monev-field-actions-styles')?.remove();
+  document.querySelectorAll('[data-monev-field-layout], [data-monev-field-helper]').forEach((el) => {
+    el.removeAttribute('data-monev-field-layout');
+    el.removeAttribute('data-monev-field-helper');
+  });
 
   const FIELD_RULES = {
     uraian: [
@@ -49,7 +84,22 @@
   let pwaLauncherHost = null;
   let variationCounter = 0;
   let observerTimer = null;
+  let observer = null;
   let cachedState = null;
+  const fieldActions = new Map();
+
+  function isCurrentInstance() {
+    try {
+      return root.dataset.monevContentInstance === instanceId && Boolean(chrome.runtime?.id);
+    } catch {
+      return false;
+    }
+  }
+
+  function formatExtensionError(error) {
+    const message = error?.message || 'Terjadi kesalahan.';
+    return /extension context invalidated/i.test(message) ? reloadMessage : message;
+  }
 
   function normalizeText(str) {
     return String(str || '')
@@ -115,6 +165,7 @@
       for (const [key, keywords] of Object.entries(FIELD_RULES)) {
         if (!matched[key] && keywords.some((kw) => ctx.includes(kw))) {
           matched[key] = ta;
+          break;
         }
       }
     }
@@ -127,9 +178,11 @@
         bodyText.includes('minimal 100 karakter') &&
         (bodyText.includes('uraian') || bodyText.includes('pembelajaran') || bodyText.includes('kendala'))
       ) {
-        matched.uraian = matched.uraian || textareas[0];
-        matched.pembelajaran = matched.pembelajaran || textareas[1];
-        matched.kendala = matched.kendala || textareas[2];
+        for (const key of Object.keys(matched)) {
+          if (!matched[key]) {
+            matched[key] = textareas.find((ta) => !Object.values(matched).includes(ta));
+          }
+        }
       }
     }
 
@@ -553,17 +606,18 @@
     for (const [id, len] of pairs) {
       const el = shadow.getElementById(id);
       if (!el) continue;
-      el.textContent = `${len}/100`;
+      el.textContent = `${len}/225`;
       const chip = el.closest('.chip') || el;
-      chip.classList.toggle('ok', len >= 100);
-      chip.classList.toggle('warn', len > 0 && len < 100);
+      chip.classList.toggle('ok', len >= 100 && len <= 225);
+      chip.classList.toggle('warn', len > 0 && (len < 100 || len > 225));
     }
   }
 
   async function refreshToolbarState() {
+    if (!isCurrentInstance()) return;
     const date = detectPageDate();
     const res = await chrome.runtime.sendMessage({ type: 'GET_FULL_STATE', date });
-    if (!res?.ok) return;
+    if (!isCurrentInstance() || !res?.ok) return;
     cachedState = res;
 
     if (!toolbarHost?.shadowRoot) return;
@@ -591,6 +645,8 @@
     }
 
     if (select) {
+      const selectedTopicId = restoredTopicId;
+      restoredTopicId = '';
       select.innerHTML = '';
       if (res.curriculum.length === 0) {
         const opt = document.createElement('option');
@@ -611,6 +667,9 @@
           if (res.resolved?.index === idx) opt.selected = true;
           select.appendChild(opt);
         });
+        if (res.curriculum.some((item) => item.id === selectedTopicId)) {
+          select.value = selectedTopicId;
+        }
       }
     }
   }
@@ -628,6 +687,202 @@
       cur = cur.parentElement;
     }
     return null;
+  }
+
+  function ensureFieldActionStyles() {
+    if (document.getElementById('monev-field-actions-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'monev-field-actions-styles';
+    style.textContent = `
+      [data-monev-field-actions] {
+        display: block; width: 100%; flex: 0 0 100%; grid-column: 1 / -1; margin: 4px 0 0;
+      }
+      [data-monev-field-layout] {
+        display: grid !important; grid-template-columns: minmax(0, 1fr) minmax(0, min(280px, 58%));
+        grid-auto-flow: row dense;
+      }
+      [data-monev-field-layout] > :not([data-monev-field-actions]):not([data-monev-field-helper]) {
+        grid-column: 1 / -1;
+      }
+      [data-monev-field-layout] > [data-monev-field-helper] {
+        grid-column: 1; align-self: start; min-width: 0; margin-top: 8px;
+      }
+      [data-monev-field-layout] > [data-monev-field-actions] {
+        grid-column: 2; width: auto; max-width: 100%; min-width: 0;
+        justify-self: end; align-self: start;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function findFieldActionPlacement(textarea) {
+    let outer = textarea;
+    while (outer.parentElement && outer.parentElement !== document.body &&
+           outer.parentElement.tagName !== 'FORM' &&
+           outer.parentElement.querySelectorAll('textarea').length === 1) {
+      outer = outer.parentElement;
+    }
+
+    const describedBy = (textarea.getAttribute('aria-describedby') || '').split(/\s+/);
+    const helper = describedBy.map((id) => document.getElementById(id))
+      .find((el) => el && outer.contains(el) && !el.contains(textarea)) ||
+      outer.querySelector('.MuiFormHelperText-root') ||
+      Array.from(outer.querySelectorAll('p, small, span, div')).find((el) =>
+        !el.children.length && /^minimal\s+100\s+karakter\b/i.test(el.textContent.trim()));
+
+    const layout = helper ? findLowestCommonAncestor(textarea, helper) : textarea.closest('.MuiFormControl-root');
+    if (layout && layout !== textarea && layout.tagName !== 'LABEL' && outer.contains(layout)) {
+      let helperChild = helper;
+      while (helperChild && helperChild.parentElement !== layout) {
+        helperChild = helperChild.parentElement;
+      }
+      return { container: layout, layout, helper: helperChild || null };
+    }
+    return { container: outer, layout: null, helper: null };
+  }
+
+  function clearFieldActionLayout(entry) {
+    entry.layout?.removeAttribute('data-monev-field-layout');
+    entry.helper?.removeAttribute('data-monev-field-helper');
+  }
+
+  function positionFieldActions(entry) {
+    const { container, layout, helper } = findFieldActionPlacement(entry.textarea);
+    if (entry.layout !== layout || entry.helper !== helper) {
+      clearFieldActionLayout(entry);
+      layout?.setAttribute('data-monev-field-layout', '');
+      helper?.setAttribute('data-monev-field-helper', '');
+      entry.layout = layout;
+      entry.helper = helper;
+    }
+
+    if (entry.container !== container || !entry.host.isConnected) {
+      if (container === entry.textarea || container.tagName === 'LABEL') {
+        container.after(entry.host);
+      } else {
+        container.appendChild(entry.host);
+      }
+      entry.container = container;
+    }
+  }
+
+  function mountFieldActions(field, textarea) {
+    ensureFieldActionStyles();
+    const host = document.createElement('div');
+    host.dataset.monevFieldActions = field;
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `
+      <style>
+        :host { all: initial; font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #475569; }
+        .actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+        button {
+          border: 1px solid #bfdbfe; background: #eff6ff; color: #1d4ed8;
+          border-radius: 7px; padding: 5px 10px; font: inherit; font-weight: 600;
+          cursor: pointer;
+        }
+        button:hover:not(:disabled) { background: #dbeafe; }
+        button:disabled { opacity: .55; cursor: not-allowed; }
+        button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+        .status { flex-basis: 100%; text-align: right; overflow-wrap: anywhere; }
+        .status:empty { display: none; }
+        .status.error { color: #991b1b; }
+      </style>
+      <div class="actions">
+        <button type="button" id="expand" title="Kembangkan teks menjadi 100–225 karakter">Kembangkan</button>
+        <button type="button" id="vary" title="Parafrasakan teks dengan makna yang sama, maksimal 225 karakter">Variasi</button>
+        <span class="status" role="status" aria-live="polite"></span>
+      </div>
+    `;
+
+    const buttons = Array.from(shadow.querySelectorAll('button'));
+    const status = shadow.querySelector('.status');
+    let busy = false;
+
+    function updateButtons() {
+      for (const button of buttons) {
+        button.disabled = busy || !textarea.value.trim() || textarea.disabled || textarea.readOnly;
+      }
+    }
+
+    function onInput() {
+      if (!isCurrentInstance()) return;
+      if (!busy) {
+        status.textContent = '';
+        status.classList.remove('error');
+      }
+      updateButtons();
+      updateCharCountersInToolbar(findMonevFields());
+    }
+
+    async function rewrite(action) {
+      const original = textarea.value;
+      if (busy || !original.trim() || textarea.disabled || textarea.readOnly) return;
+
+      busy = true;
+      updateButtons();
+      status.classList.remove('error');
+      status.textContent = action === 'expand' ? 'Mengembangkan teks…' : 'Membuat variasi…';
+
+      try {
+        const res = await chrome.runtime.sendMessage({
+          type: 'REWRITE_FIELD',
+          field,
+          action,
+          text: original,
+          date: detectPageDate(),
+          topicId: toolbarHost?.shadowRoot?.getElementById('topic-select')?.value || '',
+          maxLength: textarea.maxLength
+        });
+        if (!res?.ok) throw new Error(res?.error || 'Gagal menyunting teks.');
+
+        if (!host.isConnected || !textarea.isConnected || findMonevFields()?.[field] !== textarea ||
+            textarea.value !== original || textarea.disabled || textarea.readOnly) {
+          status.textContent = 'Isi kolom telah berubah. Silakan coba lagi.';
+          return;
+        }
+
+        setTextareaValue(textarea, res.text);
+        status.textContent = `${res.text.length} karakter`;
+      } catch (err) {
+        status.classList.add('error');
+        status.textContent = formatExtensionError(err);
+      } finally {
+        busy = false;
+        updateButtons();
+      }
+    }
+
+    for (const button of buttons) {
+      button.setAttribute('aria-label', `${button.textContent} ${FIELD_RULES[field][0]}`);
+      button.addEventListener('click', () => rewrite(button.id));
+    }
+    textarea.addEventListener('input', onInput);
+    updateButtons();
+    const entry = { textarea, host, onInput, updateButtons };
+    positionFieldActions(entry);
+    return entry;
+  }
+
+  function syncFieldActions(fields) {
+    for (const [field, entry] of fieldActions) {
+      if (fields?.[field] !== entry.textarea || !entry.host.isConnected || entry.textarea.readOnly) {
+        entry.textarea.removeEventListener('input', entry.onInput);
+        clearFieldActionLayout(entry);
+        entry.host.remove();
+        fieldActions.delete(field);
+      }
+    }
+
+    for (const [field, textarea] of Object.entries(fields || {})) {
+      if (textarea.readOnly) continue;
+      if (!fieldActions.has(field)) {
+        fieldActions.set(field, mountFieldActions(field, textarea));
+      } else {
+        const entry = fieldActions.get(field);
+        positionFieldActions(entry);
+        entry.updateButtons();
+      }
+    }
   }
 
   function injectFormToolbar(fields) {
@@ -829,7 +1084,7 @@
           </div>
           <div class="controls">
             <select id="topic-select" aria-label="Pilih topik kurikulum"></select>
-            <input id="note-input" type="text" placeholder="Catatan singkat hari ini (opsional)" aria-label="Catatan singkat hari ini" />
+            <input id="note-input" type="text" placeholder="Catatan kegiatan hari ini (opsional)" aria-label="Catatan singkat hari ini" title="Catatan akan digabungkan dengan topik kurikulum yang dipilih" />
           </div>
           <div class="actions">
             <button type="button" class="btn-primary" id="btn-generate">
@@ -848,9 +1103,9 @@
               <span>Variasi</span>
             </button>
             <div class="counters">
-              <span class="chip" title="Uraian aktivitas">Uraian: <span id="cnt-uraian">0/100</span></span>
-              <span class="chip" title="Pembelajaran yang diperoleh">Belajar: <span id="cnt-pembelajaran">0/100</span></span>
-              <span class="chip" title="Kendala yang dialami">Kendala: <span id="cnt-kendala">0/100</span></span>
+              <span class="chip" title="Uraian aktivitas (100–225 karakter)">Uraian: <span id="cnt-uraian">0/225</span></span>
+              <span class="chip" title="Pembelajaran yang diperoleh (100–225 karakter)">Belajar: <span id="cnt-pembelajaran">0/225</span></span>
+              <span class="chip" title="Kendala yang dialami (100–225 karakter)">Kendala: <span id="cnt-kendala">0/225</span></span>
             </div>
           </div>
           <div class="status" id="status-line">
@@ -897,18 +1152,12 @@
       btnToggle.textContent = isHidden ? 'Sembunyikan ▴' : 'Buka ▾';
     });
 
-    // Wire live character counter listeners on the 3 textareas
-    [fields.uraian, fields.pembelajaran, fields.kendala].forEach((ta) => {
-      if (!ta.dataset.monevListenerAttached) {
-        ta.dataset.monevListenerAttached = '1';
-        ta.addEventListener('input', () => updateCharCountersInToolbar(fields));
-      }
-    });
-
     const btnGenerate = shadow.getElementById('btn-generate');
     const btnVary = shadow.getElementById('btn-vary');
     const select = shadow.getElementById('topic-select');
     const noteInput = shadow.getElementById('note-input');
+    noteInput.value = restoredNote;
+    restoredNote = '';
     const statusLine = shadow.getElementById('status-line');
 
     function setStatus(text, type = '') {
@@ -934,6 +1183,7 @@
         if (!res?.ok) {
           throw new Error(res?.error || 'Gagal generate laporan.');
         }
+        if (!isCurrentInstance()) return;
 
         const fillResult = await fillMonevFields(res.report);
         if (!fillResult.ok) {
@@ -958,7 +1208,7 @@
           'success'
         );
       } catch (err) {
-        setStatus(`Gagal: ${err.message}`, 'error');
+        setStatus(`Gagal: ${formatExtensionError(err)}`, 'error');
       } finally {
         btnGenerate.disabled = false;
         btnVary.disabled = false;
@@ -969,7 +1219,7 @@
     btnVary.addEventListener('click', () => handleGenerate(true));
 
     updateCharCountersInToolbar(fields);
-    refreshToolbarState();
+    refreshToolbarState().catch((err) => setStatus(formatExtensionError(err), 'error'));
   }
 
   /**
@@ -1156,8 +1406,16 @@
   }
 
   function scanAndMount() {
+    if (!isCurrentInstance()) {
+      observer?.disconnect();
+      for (const entry of fieldActions.values()) {
+        entry.textarea.removeEventListener('input', entry.onInput);
+      }
+      return;
+    }
     maybeMountPwaLauncher();
     const fields = findMonevFields();
+    syncFieldActions(fields);
     if (fields) {
       injectFormToolbar(fields);
     } else {
@@ -1170,6 +1428,7 @@
 
   // Listen to messages from Popup
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!isCurrentInstance()) return false;
     (async () => {
       try {
         switch (message?.type) {
@@ -1217,12 +1476,17 @@
   // Initial mount + MutationObserver for SPA route changes
   scanAndMount();
 
-  const observer = new MutationObserver(() => {
+  observer = new MutationObserver(() => {
     if (observerTimer) clearTimeout(observerTimer);
     observerTimer = setTimeout(() => {
       scanAndMount();
     }, 350);
   });
 
-  observer.observe(document.body, { childList: true, subtree: true });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['disabled', 'readonly']
+  });
 })();

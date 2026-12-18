@@ -8,7 +8,7 @@ export const STORAGE_KEYS = {
   REMINDER_STATE: 'monev_reminder_state'
 };
 
-export const FIXED_KENARI_MODEL = 'solar-mini-4-5:free';
+export const FIXED_KENARI_MODEL = 'muse-ember-1-1';
 
 export const DEFAULT_SETTINGS = {
   mode: 'hybrid', // 'hybrid' | 'ai' | 'offline'

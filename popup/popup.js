@@ -89,8 +89,9 @@ function hideBanner(el) {
 
 function updateCharBadge(badgeEl, text) {
   const len = (text || '').length;
-  badgeEl.textContent = `${len} kar`;
-  badgeEl.classList.toggle('short', len < 100);
+  badgeEl.textContent = `${len}/225`;
+  badgeEl.title = '100–225 karakter';
+  badgeEl.classList.toggle('short', len < 100 || len > 225);
 }
 
 function renderReportPreview(report) {

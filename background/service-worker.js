@@ -16,7 +16,7 @@ import {
   resolveTopicForDate,
   getTodayISO
 } from '../shared/storage.js';
-import { generateMonevReport, testAIConnection } from '../shared/generator.js';
+import { generateMonevReport, rewriteMonevField, testAIConnection } from '../shared/generator.js';
 
 const REMINDER_ALARM_NAME = 'monev-presensi-reminder';
 const REMINDER_NOTIFICATION_ID = 'monev-presensi-notif';
@@ -749,11 +749,31 @@ async function checkMissedReminderOnStartup() {
   await syncReminderAlarm(settings);
 }
 
+async function reconnectMagangHubTabs() {
+  const tabs = await chrome.tabs.query({ url: 'https://*.maganghub.kemnaker.go.id/*' });
+  await Promise.allSettled(tabs.filter((tab) => tab.id != null).map(async (tab) => {
+    try {
+      const response = await chrome.tabs.sendMessage(tab.id, { type: 'GET_PAGE_STATUS' });
+      if (response?.ok) return;
+    } catch {
+      // Content script is unavailable after an extension reload.
+    }
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => { window.__monevMagangHubInjected = null; }
+    });
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ['content/content.js']
+    });
+  }));
+}
+
 // Top-level lifecycle listeners
 chrome.runtime.onInstalled.addListener(async () => {
   const settings = await getSettings();
   const saved = await saveSettings(settings);
-  await syncReminderAlarm(saved);
+  await Promise.all([syncReminderAlarm(saved), reconnectMagangHubTabs().catch(() => {})]);
 });
 
 chrome.runtime.onStartup.addListener(async () => {
@@ -929,6 +949,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           ]);
 
           sendResponse({ ok: true, report: payload });
+          break;
+        }
+
+        case 'REWRITE_FIELD': {
+          const [settings, curriculum] = await Promise.all([getSettings(), getCurriculum()]);
+          const date = message.date || getTodayISO();
+          const topicItem = curriculum.find((item) => item.id === message.topicId) ||
+            resolveTopicForDate(curriculum, settings.startDate, date).item;
+          const text = await rewriteMonevField({
+            settings,
+            topicItem,
+            date,
+            field: message.field,
+            action: message.action,
+            text: message.text,
+            maxLength: message.maxLength
+          });
+          sendResponse({ ok: true, text });
           break;
         }
 

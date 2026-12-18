@@ -528,64 +528,10 @@ textarea {
   color: var(--info-text);
 }
 
-/* Report preview */
-.preview-section {
-  margin-top: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.preview-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 10px;
-}
-
-.preview-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text);
-  gap: 8px;
-}
-
-.preview-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.char-badge {
-  font-size: 11px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--ok-bg);
-  color: var(--ok-text);
-}
-
-.char-badge.short {
-  background: var(--warn-bg);
-  color: var(--warn-text);
-}
-
-.preview-card textarea {
-  font-size: 12.5px;
-  background: var(--surface-subtle);
-  border-color: var(--border);
-  color: var(--text);
-}
-
 .manual-note {
-  margin: 4px 0 0;
+  margin: 4px 0 0 0;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--border-hover);
   text-align: center;
   line-height: 1.4;
 }

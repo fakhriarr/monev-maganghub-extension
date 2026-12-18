@@ -2,7 +2,6 @@ import {
   FIXED_KENARI_MODEL,
   getSettings,
   getCurriculum,
-  getLastGenerated,
   resolveTopicForDate,
   formatShortDateID,
   getTodayISO
@@ -27,17 +26,8 @@ const topicSelect = document.getElementById('topic-select');
 const topicDetailsPreview = document.getElementById('topic-details-preview');
 const userNoteInput = document.getElementById('user-note');
 const btnGenerate = document.getElementById('btn-generate');
-const btnGenerateLabel = document.getElementById('btn-generate-label');
 const btnVary = document.getElementById('btn-vary');
 const generateStatus = document.getElementById('generate-status');
-const previewSection = document.getElementById('preview-section');
-
-const outUraian = document.getElementById('out-uraian');
-const outPembelajaran = document.getElementById('out-pembelajaran');
-const outKendala = document.getElementById('out-kendala');
-const lenUraian = document.getElementById('len-uraian');
-const lenPembelajaran = document.getElementById('len-pembelajaran');
-const lenKendala = document.getElementById('len-kendala');
 
 const btnScanPage = document.getElementById('btn-scan-page');
 const curriculumStatus = document.getElementById('curriculum-status');
@@ -85,25 +75,6 @@ function showBanner(el, message, type = 'info') {
 
 function hideBanner(el) {
   el.hidden = true;
-}
-
-function updateCharBadge(badgeEl, text) {
-  const len = (text || '').length;
-  badgeEl.textContent = `${len}/225`;
-  badgeEl.title = '100–225 karakter';
-  badgeEl.classList.toggle('short', len < 100 || len > 225);
-}
-
-function renderReportPreview(report) {
-  if (!report) return;
-  outUraian.value = report.uraian || '';
-  outPembelajaran.value = report.pembelajaran || '';
-  outKendala.value = report.kendala || '';
-
-  updateCharBadge(lenUraian, report.uraian);
-  updateCharBadge(lenPembelajaran, report.pembelajaran);
-  updateCharBadge(lenKendala, report.kendala);
-  previewSection.hidden = false;
 }
 
 function updateModeIndicator(settings) {
@@ -336,22 +307,13 @@ function setPageBadge(text, variant) {
   pageBadge.className = `badge badge-${variant}`;
 }
 
-function setGenerateButtonLabel(text) {
-  if (btnGenerateLabel) {
-    btnGenerateLabel.textContent = text;
-  } else {
-    btnGenerate.textContent = text;
-  }
-}
-
-async function queryActiveTabStatus() {
+async function queryActiveTabStatus({ syncDate = true } = {}) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   activeTab = tab || null;
+  pageStatus = { isMagangHub: false, formDetected: false };
 
   if (!activeTab?.id || !activeTab.url?.includes('maganghub.kemnaker.go.id')) {
-    pageStatus = { isMagangHub: false, formDetected: false };
     setPageBadge('Bukan MagangHub', 'neutral');
-    setGenerateButtonLabel('Generate Preview');
     return;
   }
 
@@ -363,14 +325,14 @@ async function queryActiveTabStatus() {
       pageStatus = res;
       if (res.formDetected) {
         setPageBadge('Form Monev Siap', 'ok');
-        setGenerateButtonLabel('Generate & Isi Form');
       } else {
         setPageBadge('MagangHub Aktif', 'warn');
-        setGenerateButtonLabel('Generate Preview');
       }
-      if (res.detectedDate) {
+      if (syncDate && res.detectedDate) {
         reportDateInput.value = res.detectedDate;
       }
+    } else {
+      setPageBadge('Muat ulang tab', 'warn');
     }
   } catch {
     setPageBadge('Muat ulang tab', 'warn');
@@ -387,12 +349,17 @@ async function notifyContentRefresh() {
 }
 
 async function handleGenerate(isVariation) {
-  if (isVariation) variationCounter += 1;
   btnGenerate.disabled = true;
   btnVary.disabled = true;
-  showBanner(generateStatus, 'Sedang membuat laporan harian...', 'info');
 
   try {
+    await queryActiveTabStatus({ syncDate: false });
+    if (!pageStatus.formDetected || !activeTab?.id) {
+      throw new Error('Buka form laporan harian MagangHub terlebih dahulu.');
+    }
+
+    if (isVariation) variationCounter += 1;
+    showBanner(generateStatus, 'Sedang membuat laporan harian...', 'info');
     const res = await chrome.runtime.sendMessage({
       type: 'GENERATE_REPORT',
       date: reportDateInput.value || getTodayISO(),
@@ -405,18 +372,11 @@ async function handleGenerate(isVariation) {
       throw new Error(res?.error || 'Gagal membuat laporan.');
     }
 
-    renderReportPreview(res.report);
-
-    let filledMessage = 'Laporan berhasil dibuat (mode preview).';
-    if (pageStatus.formDetected && activeTab?.id) {
-      const fillRes = await sendMessageToTab(activeTab.id, {
-        type: 'FILL_FORM',
-        report: res.report
-      });
-      if (fillRes?.ok) {
-        filledMessage = 'Form Monev berhasil diisi! Silakan periksa & kirim manual.';
-      }
-    }
+    const fillRes = await sendMessageToTab(activeTab.id, {
+      type: 'FILL_FORM',
+      report: res.report
+    });
+    if (!fillRes?.ok) throw new Error(fillRes?.error || 'Gagal mengisi form Monev.');
 
     const engineLabel =
       res.report.engine === 'ai-kenari'
@@ -431,7 +391,7 @@ async function handleGenerate(isVariation) {
       ? ` — Fallback offline: ${res.report.fallbackReason.slice(0, 70)}`
       : '';
 
-    showBanner(generateStatus, `${filledMessage} (${engineLabel}${fallbackInfo})`, 'ok');
+    showBanner(generateStatus, `Form Monev berhasil diisi! Silakan periksa & kirim manual. (${engineLabel}${fallbackInfo})`, 'ok');
   } catch (err) {
     showBanner(generateStatus, `Error: ${err.message}`, 'err');
   } finally {
@@ -462,19 +422,6 @@ reportDateInput.addEventListener('change', populateTopicSelect);
 topicSelect.addEventListener('change', updateTopicDetailsPreview);
 btnGenerate.addEventListener('click', () => handleGenerate(false));
 btnVary.addEventListener('click', () => handleGenerate(true));
-
-document.querySelectorAll('.copy-btn').forEach((btn) => {
-  btn.addEventListener('click', async () => {
-    const targetEl = document.getElementById(btn.dataset.target);
-    if (!targetEl) return;
-    await navigator.clipboard.writeText(targetEl.value);
-    const original = btn.textContent;
-    btn.textContent = 'Tersalin!';
-    setTimeout(() => {
-      btn.textContent = original;
-    }, 1200);
-  });
-});
 
 // Curriculum tab events
 btnScanPage.addEventListener('click', async () => {
@@ -843,10 +790,9 @@ async function init() {
   setupFloatingBridge();
   reportDateInput.value = getTodayISO();
 
-  const [settings, curriculum, lastGenerated, hostPerm] = await Promise.all([
+  const [settings, curriculum, hostPerm] = await Promise.all([
     getSettings(),
     getCurriculum(),
-    getLastGenerated(),
     chrome.permissions.contains({ origins: ALL_SITES_ORIGINS }).catch(() => false)
   ]);
 
@@ -859,10 +805,6 @@ async function init() {
   renderCurriculumList();
   await Promise.all([queryActiveTabStatus(), refreshReminderStatus()]);
   populateTopicSelect();
-
-  if (lastGenerated) {
-    renderReportPreview(lastGenerated);
-  }
 }
 
 init();

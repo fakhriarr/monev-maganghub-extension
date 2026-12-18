@@ -1204,7 +1204,7 @@
           : '';
 
         setStatus(
-          `Berhasil diisi (${engineLabel})${fallbackNote}. Silakan periksa dan kirim manual.`,
+          `Berhasil diisi. Silakan periksa dan kirim manual.`,
           'success'
         );
       } catch (err) {
